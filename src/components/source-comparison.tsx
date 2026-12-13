@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { requestClaim } from "@/lib/claim-client";
 import { ratioGap, ratioNote } from "@/lib/claims/ratio-note";
 import { countNote } from "@/lib/claims/count-proof";
-import { buildComparisonReport, CLAIM_LABELS, claimScopeLabel } from "@/lib/claim-report";
+import { CLAIM_LABELS, claimScopeLabel } from "@/lib/claim-report";
 import { canReuse, comparisonInput, comparisonSummary, materialFrom, sameMaterial,
   type ComparedSource, type ComparisonMaterial } from "@/lib/claims/comparison";
 import { MAX_CLAIM_CHARS, MAX_EVIDENCE_CHARS } from "@/lib/claims/request";
@@ -12,10 +12,10 @@ import { runClientPrivacyPrefilter } from "@/lib/claims/client-retrieval";
 import type { ClaimInput, ClaimVerdict } from "@/lib/claims/types";
 import { RUN_STARTED } from "@/lib/onboarding";
 import { scrollBehavior } from "@/lib/motion";
-import { localDate, reportHtml, saveFile } from "@/lib/report-html";
+import { ComparisonReview } from "./comparison-review";
 import { ClaimFinding } from "./claim-finding";
 import { DocumentImport } from "./document-import";
-import { IconArrow, IconDownload, IconStop } from "./icons";
+import { IconArrow, IconStop } from "./icons";
 import { formatClientError } from "./network-error";
 
 type Side = 0 | 1;
@@ -141,7 +141,8 @@ export function SourceComparison({ seed, onClose }: { seed: ComparisonSeed; onCl
   const [reset, setReset] = useState(0);
   const [error, setError] = useState("");
   const [running, setRunning] = useState(false);
-  const [note, setNote] = useState("");
+  const [reviewing, setReviewing] = useState(false);
+  const locked = running || reviewing;
   const job = useRef<AbortController | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const report = useRef<HTMLDivElement>(null);
@@ -158,24 +159,18 @@ export function SourceComparison({ seed, onClose }: { seed: ComparisonSeed; onCl
   function resetInputs(demo: boolean) {
     setClaim(demo ? sampleClaim : "");
     setMaterials(demo ? [materialFrom({ claim: sampleClaim, ...sample[0] }), materialFrom({ claim: sampleClaim, ...sample[1] })] : [materialFrom(), materialFrom()]);
-    setExample(demo); setSlots([{}, {}]); setNote(""); setError(""); setReset(v => v + 1);
+    setExample(demo); setSlots([{}, {}]); setError(""); setReset(v => v + 1);
   }
 
   function change(side: Side, material: ComparisonMaterial) {
-    if (job.current) return;
+    if (job.current || reviewing) return;
     setMaterials(m => pairWith(m, side, material));
     setSlots(previous => pairWith(previous, side, {}));
-    setExample(false); setNote(""); setError("");
-  }
-
-  function download() {
-    if (!first || !second || !summary) return;
-    const title = "双来源对读核查单";
-    saveFile(reportHtml(buildComparisonReport(first, second, note), title), "text/html;charset=utf-8", title + "-" + localDate() + ".html");
+    setExample(false); setError("");
   }
 
   async function run() {
-    if (job.current) return;
+    if (job.current || reviewing) return;
     let inputs: Pair<ClaimInput>;
     try {
       inputs = [comparisonInput(claim, materials[0], privacy, first), comparisonInput(claim, materials[1], privacy, second)];
@@ -185,7 +180,7 @@ export function SourceComparison({ seed, onClose }: { seed: ComparisonSeed; onCl
     job.current = controller;
     const pending = sides.filter(i => summary || !canReuse(slots[i].source, inputs[i]));
     window.dispatchEvent(new Event(RUN_STARTED));
-    setRunning(true); setError(""); setNote("");
+    setRunning(true); setError("");
     const write = (i: Side, value: Slot) => {
       if (job.current === controller) setSlots(prev => pairWith(prev, i, value));
     };
@@ -225,28 +220,28 @@ export function SourceComparison({ seed, onClose }: { seed: ComparisonSeed; onCl
   return (
     <section aria-label="双来源对读" className="min-w-0">
       <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
-        <button type="button" onClick={onClose} disabled={running} className={button}>← 返回单份核查</button>
+        <button type="button" onClick={onClose} disabled={locked} className={button}>← 返回单份核查</button>
         <div className="flex flex-wrap items-center gap-3">
-          <button disabled={running} type="button" onClick={() => resetInputs(true)} className={button + " text-seal"}>载入对读示例</button>
-          <button disabled={running} type="button" onClick={() => resetInputs(false)} className="min-h-10 text-sm text-ink-soft hover:text-seal">清空</button>
+          <button disabled={locked} type="button" onClick={() => resetInputs(true)} className={button + " text-seal"}>载入对读示例</button>
+          <button disabled={locked} type="button" onClick={() => resetInputs(false)} className="min-h-10 text-sm text-ink-soft hover:text-seal">清空</button>
         </div>
       </div>
       <h2 ref={heading} tabIndex={-1} className="font-serif text-[28px] font-bold tracking-[0.02em] outline-none sm:text-[36px]">同一句话，两份证据</h2>
       <p className="mt-2 text-[15px] leading-7 text-ink-soft">分别核对两份材料，看看哪一份能支撑原句。对读内容仅保留在当前面板，返回前可下载核查单。</p>
       <div className="card mt-5 p-4 sm:p-6">
         <label htmlFor="pair-claim" className="text-sm font-semibold">共同核查的论断</label>
-        <textarea id="pair-claim" className={field + " mt-2 block resize-y font-serif"} disabled={running} rows={2} value={claim}
-          placeholder="输入一句话，或载入对读示例" onChange={e => { setClaim(e.target.value); setSlots([{}, {}]); setNote(""); setError(""); setExample(false); }} />
+        <textarea id="pair-claim" className={field + " mt-2 block resize-y font-serif"} disabled={locked} rows={2} value={claim}
+          placeholder="输入一句话，或载入对读示例" onChange={e => { setClaim(e.target.value); setSlots([{}, {}]); setError(""); setExample(false); }} />
         {claim.length > MAX_CLAIM_CHARS && <p role="alert" className="text-sm text-seal">论断最多 2,000 个字符。</p>}
         {example && <p role="status" className="mt-3 text-sm text-ink-soft">这是两份虚构记录，初稿和更正稿采用相同的分母。点击核查后将实时运行两次模型判断。</p>}
         <div className="mt-5 grid items-start gap-4 md:grid-cols-2">
-          {sides.map(i => <SourceField key={reset + "-" + i} side={i} value={materials[i]} change={m => change(i, m)} claim={claim} disabled={running} privacy={privacy} />)}
+          {sides.map(i => <SourceField key={reset + "-" + i} side={i} value={materials[i]} change={m => change(i, m)} claim={claim} disabled={locked} privacy={privacy} />)}
         </div>
         {hasText && <div className="mt-3 text-xs leading-6 text-ink-faint">
           <label className="flex items-center gap-2 font-semibold text-ink-soft">
-            <input type="checkbox" checked={privacy} disabled={running} className="size-4 accent-seal" onChange={e => {
+            <input type="checkbox" checked={privacy} disabled={locked} className="size-4 accent-seal" onChange={e => {
               setPrivacy(e.target.checked); setSlots(prev => [materials[0].mode === "doi" ? prev[0] : {}, materials[1].mode === "doi" ? prev[1] : {}]);
-              setError(""); setNote("");
+              setError("");
             }} />本地预筛原文（每份最多 6 段）
           </label>
           <p>{privacy ? "粘贴内容只发送预筛出的段落，短文可能全部入选。" : "粘贴内容会整份提交给服务器。"}文件导入需先上传以提取文字。</p>
@@ -255,7 +250,7 @@ export function SourceComparison({ seed, onClose }: { seed: ComparisonSeed; onCl
           ((ready || running) && !summary ? "sticky bottom-0 z-10 bg-card max-sm:pb-[max(0.75rem,env(safe-area-inset-bottom))]" : "")}>
           <p className="max-w-lg flex-1 basis-52 text-xs leading-5 text-ink-faint">每份新材料计一次核查。请确认有权提交论断和证据片段给模型。</p>
           {running ? <button type="button" className={button} onClick={() => job.current?.abort()}><IconStop />停止对读</button> :
-            <button disabled={!ready} type="button" onClick={run} className={submit}>{action}<IconArrow /></button>}
+            <button disabled={!ready || reviewing} type="button" onClick={run} className={submit}>{action}<IconArrow /></button>}
         </div>
         {error && <p role="alert" className="mt-3 text-sm text-seal">{error}</p>}
       </div>
@@ -272,15 +267,7 @@ export function SourceComparison({ seed, onClose }: { seed: ComparisonSeed; onCl
             : <p key={i} className="rounded-xl border border-dashed border-rule p-5 text-sm text-ink-faint">填好来源 {letters[i]} 即可继续，另一份结果会保留。</p>)}
         </div>}
       </div>
-      {summary && <div className="card mt-4 p-5">
-        <label htmlFor="pair-note" className="text-sm font-semibold">我的复核记录（选填）</label>
-        <textarea id="pair-note" rows={2} maxLength={2000} value={note} onChange={e => setNote(e.target.value)} className={field + " my-2 block resize-y"}
-          placeholder="我会引用哪一份？适用人群、时间或统计口径有什么不同？" />
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="max-w-lg text-xs leading-6 text-ink-faint">备注只写入本机下载的核查单，改动材料、重查或退出将清空。报告包含两份来源的引句和召回段落。</p>
-          <button type="button" onClick={download} className={submit}><IconDownload />下载双来源核查单</button>
-        </div>
-      </div>}
+      {summary && first && second && <ComparisonReview first={first} second={second} onBusyChange={setReviewing} />}
     </section>
   );
 }

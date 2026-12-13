@@ -87,7 +87,7 @@ export function reportHtml(markdown: string, title: string): string {
       let id = "";
       if (claim) {
         const name = heading[2];
-        const source = /^(来源 [AB]|初检|最新复核) · /u.exec(name);
+        const source = /^(来源 [AB](?: 修订)?|初检|最新复核) · /u.exec(name);
         if (source && level === 2) group = source[1];
         inQuotes = name === "判断引用的原文";
         if (inQuotes || level === 2 && name !== "召回证据") {

@@ -1,5 +1,6 @@
 import type { ClaimResult, ClaimVerdict } from "./claims/types";
 import { localTime } from "./report-html";
+import { revisionMatches, type PairRevision } from "./comparison-revision";
 import { comparisonSummary, type ComparedSource } from "./claims/comparison";
 import { ratioGap, ratioNote } from "./claims/ratio-note";
 import { countNote } from "./claims/count-proof";
@@ -107,19 +108,34 @@ export function buildClaimReport(result: ClaimResult, revision?: ClaimResult): s
   return lines.join("\n");
 }
 
-export function buildComparisonReport(a: ComparedSource, b: ComparedSource, note: string): string {
+export function buildComparisonReport(a: ComparedSource, b: ComparedSource, note: string, revision?: PairRevision): string {
   const summary = comparisonSummary(a, b);
   if (!summary) throw new Error("两份来源需对同一论断分别完成核查。");
+  if (revision && !revisionMatches(a, b, revision)) throw new Error("修订结果与选定来源不一致，无法生成核查单。");
   const lines = ["# 双来源对读核查单", "", `生成时间：${localTime()}`, `论断：${safe(a.result.claim)}`,
     "", "## 两份来源如何回应这句话", "", summary.heading, summary.tip];
   for (const [i, side] of [a, b].entries()) {
     lines.push(`- 来源 ${i ? "B" : "A"} · ${judgmentLabel(side.result)} · ${claimScopeLabel(side.result)} · ${safe(side.result.source?.title || side.result.source?.label || "")}`);
   }
   for (const warning of summary.notes) lines.push(`- ${warning}`);
+  if (revision) {
+    const original = revision.side === "A" ? a : b;
+    const revised = revision.source.result;
+    lines.push("", "## 修订前后对照", "", `选定来源 ${revision.side}，修订句只按该份材料复核，另一份来源仍对应原句。`,
+      `原句（${judgmentLabel(original.result)}） · ${safe(original.result.claim)}`,
+      `修订句（${judgmentLabel(revised)}） · ${safe(revised.claim)}`,
+      `初检范围 · ${claimScopeLabel(original.result)}`, `复核范围 · ${claimScopeLabel(revised)}`);
+    if (original.input.doi) lines.push("同一 DOI 的可用版本或召回片段可能不同，请核对两次的证据范围。");
+    if (original.prefiltered) lines.push("复核沿用初检时已提交的预筛文本。未重新从完整原文选段。");
+  }
   if (note.trim()) lines.push("", "## 人工复核记录", "", `撰写者备注 · ${safe(note.trim())}`);
   for (const [i, side] of [a, b].entries()) {
     lines.push("", `## 来源 ${i ? "B" : "A"} · ${judgmentLabel(side.result)}`, "",
       ...assessmentLines(side.result, "###"));
+  }
+  if (revision) {
+    lines.push("", `## 来源 ${revision.side} 修订 · ${judgmentLabel(revision.source.result)}`, "",
+      ...assessmentLines(revision.source.result, "###"));
   }
   lines.push("", "两份材料分别核查，未合并为统一结论。请人工核实来源独立性、数据口径与版本。");
   return lines.join("\n");
