@@ -44,7 +44,7 @@ export function Intro() {
     <div ref={ref} aria-hidden className="intro">
       <div className="intro-stage">
         <span className="intro-bloom" />
-        <SealLogo className="intro-seal" />
+        <SealLogo className="intro-seal" inkEffect={false} />
         <div>
           <p className="intro-title">引用体检</p>
           <p className="intro-sub">让每一条引用有据可查</p>

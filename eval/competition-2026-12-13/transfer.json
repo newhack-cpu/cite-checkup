@@ -1,0 +1,44 @@
+[
+  {
+    "id": "ED-1",
+    "doi": "10.1371/journal.pone.0078976",
+    "claim": "在实验二中，学习一周后的测试由实验人员主持，五周后的测试则由班级教师主持。",
+    "expected": "supported",
+    "rationale": "实验二的方法段分别列出两次测试的主持者。"
+  },
+  {
+    "id": "ED-2",
+    "doi": "10.1371/journal.pone.0078976",
+    "claim": "实验二在学习五周后举行的回忆测试采用口头作答。",
+    "expected": "contradicted",
+    "rationale": "实验二的两次回忆测验都采用书面形式。"
+  },
+  {
+    "id": "ED-3",
+    "doi": "10.1371/journal.pone.0078976",
+    "claim": "实验二在学习一周和五周后进行了回忆测试，且在十周后继续追踪了同班学生的阅读速度。",
+    "expected": "partially_supported",
+    "rationale": "文中可确认两次回忆测验，未给出十周阅读速度的跟踪资料。"
+  },
+  {
+    "id": "FN-1",
+    "doi": "10.1371/journal.pone.0236333",
+    "claim": "文中用于鸣唱训练的白噪声刺激每次持续500毫秒。",
+    "expected": "contradicted",
+    "rationale": "鸣唱时的白噪声刺激时长为50毫秒。"
+  },
+  {
+    "id": "FN-2",
+    "doi": "10.1371/journal.pone.0236333",
+    "claim": "首次暴露白噪声后一小时内，目标音节数量与前一天相同时段相比没有显著变化。",
+    "expected": "supported",
+    "rationale": "第一小时的配对比较未达显著，P为0.31。"
+  },
+  {
+    "id": "FN-3",
+    "doi": "10.1371/journal.pone.0236333",
+    "claim": "对于仅在早晨接受白噪声刺激的斑胸草雀，第一天的鸣唱次数比前一天减少了12%。",
+    "expected": "insufficient_evidence",
+    "rationale": "未单独报告仅在早晨接受刺激的亚组的首日变化率。"
+  }
+]

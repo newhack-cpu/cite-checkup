@@ -1,4 +1,18 @@
-import type { EvidenceChunk } from "./types";
+import type { ClaimCitation, EvidenceChunk } from "./types";
+
+/** Server-only offsets in the normalized JATS text. Never add headings to the quote itself. */
+export interface SectionRange { heading: string; start: number; end: number }
+
+export function citedContext(chunk: EvidenceChunk, citations: ClaimCitation[], sections?: SectionRange[]): string {
+  if (!sections?.length) return chunk.text;
+  const locations = citations.flatMap((c, i) => {
+    if (c.chunkId !== chunk.id || c.sourceId !== chunk.sourceId) return [];
+    const path = sections.filter(s => s.start <= c.start && c.end <= s.end)
+      .sort((a, b) => a.start - b.start).slice(0, 4).map(s => s.heading);
+    return path.length ? ["Quote " + (i + 1) + " — section path: " + JSON.stringify(path)] : [];
+  });
+  return [...locations, chunk.text].join("\n");
+}
 
 export const MAX_RETRIEVED_CHUNKS = 6;
 const MAX_CHUNK_CHARS = 1_200;

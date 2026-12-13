@@ -172,8 +172,10 @@ export function parseToolCall(name: string, argumentsJson: string): ToolArgs {
     case "search_cn_journals":
       return { name: "search_cn_journals", title: required(args, "title", 120), reason: why };
     case "lookup_doi": {
-      const doi = required(args, "doi", 200).toLowerCase().replace(/^(?:https?:\/\/(?:dx\.)?doi\.org\/|doi:\s*)/, "");
-      if (!/^10\.\d{4,9}\/[^\s"<>]+$/.test(doi)) throw new ToolArgumentError("参数 doi 不是有效的 DOI");
+      const cleaned = required(args, "doi", 200).replace(/^(?:https?:\/\/(?:dx\.)?doi\.org\/|doi:\s*)/i, "");
+      if (/\s|"|<\//.test(cleaned)) throw new ToolArgumentError("参数 doi 不是有效的 DOI");
+      const doi = extractDoi(cleaned);
+      if (!doi) throw new ToolArgumentError("参数 doi 不是有效的 DOI");
       return { name: "lookup_doi", doi, reason: why };
     }
     case "finish":

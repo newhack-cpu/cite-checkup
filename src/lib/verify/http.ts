@@ -1,7 +1,12 @@
-// 外部请求的统一出口：超时、按主机限流、429/5xx 退避重试、内存缓存。
+// 外部请求的统一出口：超时、按主机限流、429/5xx 退避重试、安全跳转检查、有界读取、内存缓存。
 // 只在服务端使用。
 
+import { unsafeTarget } from "./ssrf";
+
 const USER_AGENT = "cite-checkup/0.1 (+https://github.com/; student competition project)";
+const MAX_REDIRECTS = 5;
+const MAX_JSON_BYTES = 2 * 1024 * 1024;
+export const MAX_RETRY_AFTER_MS = 10_000;
 
 interface HostPolicy {
   concurrency: number;
@@ -95,6 +100,69 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+function retryDelayMs(header: string | null, attempt: number): number {
+  const fallback = Math.min(MAX_RETRY_AFTER_MS, 800 * 2 ** attempt);
+  if (!header) return fallback;
+  const trimmed = header.trim();
+  if (!trimmed) return fallback;
+  const secs = Number(trimmed);
+  if (Number.isFinite(secs) && secs > 0) return Math.min(MAX_RETRY_AFTER_MS, secs * 1000);
+  const until = Date.parse(trimmed);
+  if (Number.isFinite(until)) {
+    const delta = until - Date.now();
+    if (delta > 0) return Math.min(MAX_RETRY_AFTER_MS, delta);
+  }
+  return fallback;
+}
+
+async function readBoundedText(res: Response, maxBytes: number, signal?: AbortSignal): Promise<string> {
+  const declared = Number(res.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    void res.body?.cancel().catch(() => {});
+    throw new UpstreamError("数据源响应体过大，已中止读取", res.status);
+  }
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const onAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+  const decoder = new TextDecoder("utf-8");
+  let total = 0;
+  let text = "";
+  try {
+    for (;;) {
+      signal?.throwIfAborted();
+      const { value, done } = await reader.read();
+      signal?.throwIfAborted();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        void reader.cancel().catch(() => {});
+        throw new UpstreamError("数据源响应体过大，已中止读取", res.status);
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    return text;
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+function redirectHeaders(base: Record<string, string>, crossOrigin: boolean): Record<string, string> {
+  if (!crossOrigin) return base;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(base)) {
+    const lower = k.toLowerCase();
+    if (lower === "authorization" || lower === "cookie" || lower === "proxy-authorization") continue;
+    out[k] = v;
+  }
+  return out;
+}
+
 /**
  * GET 一个 JSON 接口。404 视为正常结果（status=404）返回；
  * 429 / 5xx / 网络错误会退避重试，重试用尽后抛 UpstreamError。
@@ -110,6 +178,8 @@ export async function getJson(
     allowNotFound?: boolean;
     /** 成功响应必须符合数据源的结构，避免把错误页 / 错误 JSON 缓存成无结果。 */
     validate?: (json: unknown) => boolean;
+    /** 单次响应最大字节数（默认 2 MiB） */
+    maxBytes?: number;
   } = {},
 ): Promise<FetchResult> {
   opts.signal?.throwIfAborted();
@@ -117,40 +187,75 @@ export async function getJson(
   const hit = cache.get(cacheKey);
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) return { ...hit.value, ms: 0 };
 
-  const host = new URL(url).host;
+  const startUrl = new URL(url);
+  const host = startUrl.host;
   const retries = opts.retries ?? 3;
+  const maxBytes = opts.maxBytes ?? MAX_JSON_BYTES;
+  const baseHeaders = { "User-Agent": USER_AGENT, Accept: "application/json", ...opts.headers };
   const started = Date.now();
   let lastErr: unknown;
 
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      const res = await limiterFor(host).run(() => {
-        opts.signal?.throwIfAborted();
-        const timeout = AbortSignal.timeout(opts.timeoutMs ?? 15000);
-        return fetch(url, {
-          headers: { "User-Agent": USER_AGENT, Accept: "application/json", ...opts.headers },
-          signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
-          redirect: "follow",
+      const timeout = AbortSignal.timeout(opts.timeoutMs ?? 15000);
+      const combined = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
+      let currentUrl = startUrl;
+      let res: Response | undefined;
+      for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+        const target = currentUrl.toString();
+        const hopHost = currentUrl.host;
+        const crossOrigin = currentUrl.origin !== startUrl.origin;
+        res = await limiterFor(hopHost).run(() => {
+          opts.signal?.throwIfAborted();
+          return fetch(target, {
+            headers: redirectHeaders(baseHeaders, crossOrigin),
+            signal: combined,
+            redirect: "manual",
+          });
         });
-      });
+        opts.signal?.throwIfAborted();
+        const location = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
+        if (!location) break;
+        void res.body?.cancel().catch(() => {});
+        let nextUrl: URL;
+        try {
+          nextUrl = new URL(location, currentUrl);
+        } catch {
+          throw new UpstreamError(`${host} 返回了无效的跳转地址`);
+        }
+        if (
+          nextUrl.origin !== startUrl.origin
+          || nextUrl.username
+          || nextUrl.password
+          || (nextUrl.protocol !== "http:" && nextUrl.protocol !== "https:")
+        ) {
+          const blocked = await unsafeTarget(nextUrl);
+          if (blocked) throw new UpstreamError(`${host} 跳转目标不安全（${blocked}）`);
+        }
+        currentUrl = nextUrl;
+        res = undefined;
+      }
+      if (!res) throw new UpstreamError(`${host} 跳转次数过多，无法完成查询`);
       opts.signal?.throwIfAborted();
 
       if (res.status === 429 || res.status >= 500) {
-        const retryAfter = Number(res.headers.get("retry-after"));
+        const retryAfterHeader = res.headers.get("retry-after");
+        void res.body?.cancel().catch(() => {});
         lastErr = new UpstreamError(`${host} 返回 ${res.status}`, res.status);
         if (attempt < retries) {
-          await sleep(Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 800 * 2 ** attempt, opts.signal);
+          await sleep(retryDelayMs(retryAfterHeader, attempt), opts.signal);
           continue;
         }
         throw lastErr;
       }
 
       if (res.status !== 200 && (res.status !== 404 || opts.allowNotFound === false)) {
+        void res.body?.cancel().catch(() => {});
         throw new UpstreamError(`${host} 返回 ${res.status}，无法完成查询`, res.status);
       }
 
       let json: unknown;
-      const text = await res.text();
+      const text = await readBoundedText(res, maxBytes, combined);
       try {
         json = text ? JSON.parse(text) : undefined;
       } catch {
@@ -171,10 +276,11 @@ export async function getJson(
       if (err instanceof UpstreamError) throw err;
       lastErr = err;
       if (attempt < retries) {
-        await sleep(800 * 2 ** attempt, opts.signal);
+        await sleep(Math.min(MAX_RETRY_AFTER_MS, 800 * 2 ** attempt), opts.signal);
         continue;
       }
     }
   }
-  throw new UpstreamError(`${host} 请求失败：${(lastErr as Error)?.message ?? lastErr}`);
+  const reason = lastErr instanceof Error && lastErr.name === "TimeoutError" ? "请求超时" : "网络连接失败";
+  throw new UpstreamError(`${host} 请求失败（${reason}）`);
 }

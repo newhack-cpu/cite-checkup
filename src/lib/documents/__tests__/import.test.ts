@@ -157,12 +157,81 @@ describe("hidden text in real files (fixtures from generate_hidden.py)", () => {
 });
 
 describe("reference section selection", () => {
-  it("uses the final real heading instead of a contents entry", () => {
+  it("uses the final real heading instead of a contents entry and excludes the heading line from body slices", () => {
     const text = "Contents\nReferences .... 14\nBody text\n6. References\n[1] Reference one.\nAppendix A\nOther content.";
-    expect(extractReferenceSection(text)?.text).toBe("[1] Reference one.");
+    const section = extractReferenceSection(text);
+    expect(section?.text).toBe("[1] Reference one.");
+    expect(text.slice(0, section!.start).trim()).toBe("Contents\nReferences .... 14\nBody text");
   });
+
+  it("matches spaced Chinese thesis headings and stops before trailing thesis chapters", () => {
+    const spaced = [
+      "正文论述了核心方法[1]。",
+      "参 考 文 献：",
+      "[1] 张三. 深度学习方法综述[J]. 计算机学报, 2023, 46(1): 1-10.",
+      "致 谢",
+      "感谢导师的悉心指导。",
+    ].join("\n");
+    const section1 = extractReferenceSection(spaced);
+    expect(section1?.heading).toBe("参考文献");
+    expect(section1?.text).toBe("[1] 张三. 深度学习方法综述[J]. 计算机学报, 2023, 46(1): 1-10.");
+    expect(spaced.slice(0, section1!.start).trim()).toBe("正文论述了核心方法[1]。");
+
+    const ideographic = [
+      "第一章 绪论",
+      "实验验证了模型效果[1]。",
+      "参\u3000考\u3000文\u3000献",
+      "[1] 李四. 学术引用核查[J]. 软件学报, 2024, 35(2): 20-30.",
+      "攻读硕士学位期间发表的学术论文",
+      "[1] 本人. 在学期间论文[J]. 某期刊, 2024.",
+    ].join("\n");
+    const section2 = extractReferenceSection(ideographic);
+    expect(section2?.text).toBe("[1] 李四. 学术引用核查[J]. 软件学报, 2024, 35(2): 20-30.");
+    expect(ideographic.slice(0, section2!.start).trim()).toBe("第一章 绪论\n实验验证了模型效果[1]。");
+
+    for (const trailing of [
+      "致\u3000谢",
+      "攻读学位期间发表的论文",
+      "在学期间发表的学术论文",
+      "作者简介",
+      "作 者 简 介",
+      "附 录",
+      "附\u3000录 A：补充实验",
+    ]) {
+      const doc = `正文[1]。\n参考文献\n[1] 王五. 测试文献[J]. 期刊, 2023.\n${trailing}\n后续章节正文不应混入参考文献。`;
+      const sec = extractReferenceSection(doc);
+      expect(sec?.text, `trailing heading: ${trailing}`).toBe("[1] 王五. 测试文献[J]. 期刊, 2023.");
+      expect(doc.slice(0, sec!.start).trim()).toBe("正文[1]。");
+    }
+  });
+
   it("does not guess a reference region without a heading", () => {
     expect(extractReferenceSection("This sentence mentions references without a heading.")).toBeNull();
+  });
+
+  it("supports optional maxFileBytes and truncateAtChars without changing default strict limits", async () => {
+    const longTxt = "A".repeat(200);
+    const res = await importDocument(new File([longTxt], "long.txt"), undefined, { truncateAtChars: 120 });
+    expect(res.truncated).toBe(true);
+    expect(res.text).toHaveLength(120);
+    expect(res.metadata.characterCount).toBe(120);
+
+    const pdfTrunc = await importDocument(await fixture("paper.pdf"), undefined, { truncateAtChars: 40 });
+    expect(pdfTrunc.truncated).toBe(true);
+    expect(pdfTrunc.text.length).toBeLessThanOrEqual(40);
+  }, PDF_TIMEOUT);
+
+  it("preserves paper.docx paragraphs and excludes the 参考文献 heading from the body slice", async () => {
+    const { splitManuscriptParagraphs } = await import("../manuscript-paragraphs");
+    const result = await importDocument(await fixture("paper.docx"));
+    expect(result.references).not.toBeNull();
+    const body = result.text.slice(0, result.references!.start).trim();
+    expect(body).not.toContain("参考文献");
+    expect(splitManuscriptParagraphs(body)).toEqual([
+      "Synthetic evidence fixture",
+      "A controlled trial found no significant difference in memory scores.",
+      "中文正文：此文件仅用于安全导入测试。",
+    ]);
   });
 });
 

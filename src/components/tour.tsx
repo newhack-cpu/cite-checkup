@@ -79,8 +79,8 @@ const grow = (r: Rect, d: number): Rect => ({ left: r.left - d, top: r.top - d, 
  * 新手引导：第一次来访时，开场动画结束后右下角出现一张邀请便签；点“带我看看”或页眉的“怎么用”开始。
  * 每一步把页面其余部分压暗，用朱笔圈出要讲的地方，旁边一张批注卡。Esc 退出，← → 翻页，焦点留在批注卡里。
  */
-export function Tour() {
-  const [mode, setMode] = useState<"idle" | "invite" | "tour">("idle");
+export function Tour({ autoStart = false, inviteDelay = 600 }: { autoStart?: boolean; inviteDelay?: number } = {}) {
+  const [mode, setMode] = useState<"idle" | "invite" | "tour">(autoStart ? "tour" : "idle");
   const [step, setStep] = useState(0);
   const [rect, setRect] = useState<Rect | null>(null);
   const [viewport, setViewport] = useState({ width: 1280, height: 800 });
@@ -133,19 +133,28 @@ export function Tour() {
   useEffect(() => {
     const onStart = () => start();
     const onRun = () => {
-      if (modeRef.current !== "invite") return;
-      writeFlag(TOUR_FLAG, "dismissed");
-      setMode("idle");
+      if (modeRef.current === "tour") return;
+      window.clearTimeout(timer);
+      window.removeEventListener(INTRO_DONE, invite);
+      if (!readFlag(TOUR_FLAG)) writeFlag(TOUR_FLAG, "dismissed");
+      if (modeRef.current === "invite") setMode("idle");
     };
     let timer: number | undefined;
+    let startFrame = 0;
     const invite = () => {
       timer = window.setTimeout(() => {
         if (modeRef.current === "idle" && !readFlag(TOUR_FLAG)) setMode("invite");
-      }, 600);
+      }, inviteDelay);
     };
     window.addEventListener(TOUR_START, onStart);
     window.addEventListener(RUN_STARTED, onRun);
-    if (!readFlag(TOUR_FLAG)) {
+    if (autoStart) {
+      opener.current = document.activeElement;
+      window.dispatchEvent(new Event(TOUR_OPEN));
+      startFrame = requestAnimationFrame(() => {
+        if (!go(0, 1)) finish();
+      });
+    } else if (!readFlag(TOUR_FLAG)) {
       if (document.documentElement.dataset.intro === "play") window.addEventListener(INTRO_DONE, invite, { once: true });
       else invite();
     }
@@ -154,6 +163,7 @@ export function Tour() {
       window.removeEventListener(RUN_STARTED, onRun);
       window.removeEventListener(INTRO_DONE, invite);
       window.clearTimeout(timer);
+      cancelAnimationFrame(startFrame);
     };
     // start 只用到 setState 和 ref，挂载一次即可
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -208,7 +218,7 @@ export function Tour() {
 
   if (mode === "invite") {
     return createPortal(
-      <aside aria-labelledby="tour-invite-title" className="tour-invite fixed bottom-4 right-4 z-[85] w-[min(21.5rem,calc(100vw-2rem))] rounded-2xl border border-rule bg-card p-4 pl-5 max-sm:left-4 max-sm:w-auto">
+      <aside aria-labelledby="tour-invite-title" className="tour-invite fixed bottom-4 right-4 z-[45] w-[min(21.5rem,calc(100vw-2rem))] rounded-2xl border border-rule bg-card p-4 pl-5 max-sm:left-4 max-sm:w-auto">
         <div className="flex items-start gap-3">
           <SealLogo className="mt-0.5 size-9 shrink-0 -rotate-6" />
           <div>
@@ -357,17 +367,4 @@ export function Tour() {
   );
 }
 
-/** 页眉“怎么用”：随时重看新手引导 */
-export function TourButton({ className = "" }: { className?: string }) {
-  return (
-    <button
-      type="button"
-      onClick={() => window.dispatchEvent(new Event(TOUR_START))}
-      title="新手引导：30 秒看懂怎么用"
-      className={`inline-flex min-h-9 items-center gap-2 rounded-full border border-rule bg-card/80 p-1.5 text-[13.5px] text-ink-soft transition duration-300 hover:border-seal/50 hover:text-seal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-seal sm:pr-3.5 ${className}`}
-    >
-      <span aria-hidden className="flex size-6 items-center justify-center rounded-full border border-seal/70 font-serif text-[12px] font-black text-seal">问</span>
-      <span className="max-sm:sr-only">怎么用</span>
-    </button>
-  );
-}
+export { TourButton } from "./tour-button";

@@ -2,19 +2,29 @@
 export type ClaimVerdict = "supported" | "partially_supported" | "contradicted" | "insufficient_evidence";
 export type ClaimErrorCode = "CONFIGURATION" | "NO_EVIDENCE" | "SOURCE_UNAVAILABLE" | "MODEL_UNAVAILABLE" | "INVALID_MODEL_RESPONSE" | "TIMEOUT" | "CANCELLED";
 
+/** The citing manuscript supplies attribution only. It is never evidence for the judgment. */
+export interface CitationContext {
+  sentence: string;
+  marker: string;
+  reference: string;
+}
+
 export interface ClaimInput {
   claim: string;
   /** DOI and evidenceText are mutually exclusive. Only allowlisted databases are fetched. */
   doi?: string;
   evidenceText?: string;
   evidenceLabel?: string;
+  citationContext?: CitationContext;
 }
 
 export interface ClaimSource {
   id: string;
-  kind: "crossref_abstract" | "openalex_abstract" | "europepmc_fulltext" | "arxiv_fulltext" | "user_provided";
+  kind: "crossref_abstract" | "openalex_abstract" | "europepmc_fulltext" | "pmc_oa_fulltext" | "plos_fulltext" | "arxiv_fulltext" | "user_provided";
   label: string;
   title?: string;
+  /** Contiguous prefix of an author byline from DOI-verified publication or database metadata. */
+  authors?: string[];
   doi?: string;
   url?: string;
   retrievedAt: string;
@@ -42,7 +52,17 @@ export interface ClaimCitation {
   end: number;
 }
 
+/** Locations in the submitted claim and indexes into the final, deduplicated citation list. */
+export interface ReviewedPart {
+  start: number;
+  end: number;
+  verdict: Exclude<ClaimVerdict, "partially_supported">;
+  reason: string;
+  citationIndexes: number[];
+}
+
 export interface ClaimResult {
+  parts?: ReviewedPart[];
   status: "complete" | "incomplete";
   claim: string;
   /** Null means the check did not finish; it is not an evidence judgment. */
@@ -68,9 +88,45 @@ export interface ClaimResult {
   errorCode?: ClaimErrorCode;
 }
 
+export type ClaimStage = "source" | "retrieve" | "rerank" | "judge" | "verify";
+
+export interface ClaimProgressEvent {
+  stage: ClaimStage;
+  status: "running" | "done" | "skipped";
+  label: string;
+  detail?: string;
+  ms?: number;
+}
+
+export type ClaimStreamEvent =
+  | { type: "progress"; progress: ClaimProgressEvent }
+  | { type: "result"; result: ClaimResult }
+  | { type: "fatal"; message: string };
+
+export interface VisualObservation {
+  /** 对应的上传图片序号（1-based） */
+  imageIndex: number;
+  /** 图表/表格中的具体区域，如“柱状图右侧 GPT-4 组”“表 1 第 2 行” */
+  location: string;
+  /** 从图片中直接读取到的可见数值、标签或趋势描述 */
+  detail: string;
+}
+
+export interface VisualClaimResult {
+  status: "complete" | "incomplete";
+  claim: string;
+  verdict: ClaimVerdict | null;
+  explanation: string;
+  observations: VisualObservation[];
+  imageCount: number;
+  warnings: string[];
+  model: string | null;
+  errorCode?: ClaimErrorCode;
+}
+
 export interface ClaimServiceStatus {
   available: boolean;
-  provider: "DeepSeek";
+  provider: "DeepSeek" | "Gemini";
   model: string;
   limits: { claimChars: number; evidenceChars: number; retrievedChunks: number };
   /** Local embedding recall: whether the model file is installed and whether it loaded */

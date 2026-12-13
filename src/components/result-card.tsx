@@ -2,10 +2,13 @@
 
 import { useEffect, useState, type CSSProperties } from "react";
 import { agentSummary } from "@/lib/agent-stream";
+import { diffFieldValues, type DiffSpan } from "@/lib/field-diff";
 import { inkDrop } from "@/lib/motion";
+import { referenceLabel, trustedClaimDoi } from "@/lib/paper-audit";
 import { FIELD_LABEL, STEP_SOURCE, VERDICT_META } from "@/lib/verdict-meta";
 import type { AgentTrace, CheckStep, FieldCheck, ParsedRef, RefResult } from "@/lib/verify/types";
-import { IconCheck, IconChevron, IconCopy, IconSpark } from "./icons";
+import type { InTextCitation } from "@/lib/documents/in-text";
+import { IconArrow, IconBook, IconCheck, IconChevron, IconCopy, IconSpark } from "./icons";
 import { PendingStamp, Stamp } from "./seal";
 
 const FIELD_MARK: Record<FieldCheck["status"], { sign: string; text: string; color: string }> = {
@@ -18,13 +21,17 @@ const FIELD_MARK: Record<FieldCheck["status"], { sign: string; text: string; col
 /** 已经在页面上显示过的结论（按对象记，重新体检或 AI 继续查会换成新对象）。换筛选条件时结果卡会重新挂载，靠它区分“刚查出来”和“又出现一次” */
 const shown = new WeakSet<RefResult>();
 
-function DoiLink({ doi }: { doi: string }) {
+function DoiLink({ doi, tone = "default" }: { doi: string; tone?: "default" | "jade" }) {
   return (
     <a
       href={`https://doi.org/${doi}`}
       target="_blank"
       rel="noreferrer"
-      className="break-all font-mono text-[12.5px] text-ink-soft underline decoration-rule decoration-1 underline-offset-4 hover:text-seal hover:decoration-seal"
+      className={
+        tone === "jade"
+          ? "break-all font-mono text-[12.5px] font-semibold text-jade underline decoration-jade/45 decoration-1 underline-offset-4 hover:decoration-jade focus-visible:outline-2 focus-visible:outline-seal"
+          : "break-all font-mono text-[12.5px] text-ink-soft underline decoration-rule decoration-1 underline-offset-4 hover:text-seal hover:decoration-seal focus-visible:outline-2 focus-visible:outline-seal"
+      }
     >
       {doi}
     </a>
@@ -36,25 +43,106 @@ function FieldValue({ field, value }: { field: FieldCheck["field"]; value?: stri
   return field === "doi" ? <DoiLink doi={value} /> : <>{value}</>;
 }
 
-/** 比对表：卡片够宽时四列并排，窄的时候"引用 / 数据库"上下排（按卡片宽度而不是屏幕宽度切换） */
-function FieldTable({ fields, aiFields = [] }: { fields: FieldCheck[]; aiFields?: FieldCheck["field"][] }) {
-  const row = "grid grid-cols-[4.5rem_minmax(0,1fr)_auto] gap-x-3 @lg:grid-cols-[5rem_minmax(0,1fr)_minmax(0,1fr)_5rem]";
+/** 词元级差异片段：原写错误用朱红删除线底色块，数据库规范值用玉绿高亮块 */
+function DiffSpans({ spans, kind, mono = false }: { spans: DiffSpan[]; kind: "cited" | "actual"; mono?: boolean }) {
+  if (!spans.length) return <span className="text-ink-faint">—</span>;
   return (
-    <div className="@container rounded-xl border border-hair bg-paper/50 px-4 py-1 text-[13.5px]">
+    <>
+      {spans.map((span, idx) =>
+        span.changed ? (
+          kind === "cited" ? (
+            <del
+              key={idx}
+              className={`rounded bg-seal/12 px-1 py-0.5 font-medium text-seal-deep line-through decoration-seal/85 decoration-[1.5px] ${mono ? "break-all font-mono text-[12.5px]" : ""}`}
+            >
+              {span.text}
+            </del>
+          ) : (
+            <ins
+              key={idx}
+              className={`rounded bg-jade/12 px-1 py-0.5 font-semibold text-jade no-underline ${mono ? "break-all font-mono text-[12.5px]" : ""}`}
+            >
+              {span.text}
+            </ins>
+          )
+        ) : (
+          <span key={idx} className={mono ? "break-all font-mono text-[12.5px]" : undefined}>
+            {span.text}
+          </span>
+        ),
+      )}
+    </>
+  );
+}
+
+/** 收起状态下的精简差异条：即使折叠卡片，一眼也能看到哪项字段误写以及应改为什么 */
+function CollapsedDiffStrip({ fields }: { fields: FieldCheck[] }) {
+  const mismatches = fields.filter((f) => f.status === "mismatch" && (f.cited || f.actual));
+  if (!mismatches.length) return null;
+  return (
+    <ul aria-label="错误字段速览" className="mt-2.5 flex flex-wrap gap-1.5">
+      {mismatches.map((f) => {
+        const diff = diffFieldValues(f.field, f.cited, f.actual);
+        const mono = f.field === "doi";
+        return (
+          <li
+            key={f.field}
+            className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-lg border border-seal/20 bg-seal/[0.04] px-2 py-1 text-[12px] leading-5"
+          >
+            <span className="font-medium text-seal">{FIELD_LABEL[f.field]}</span>
+            {f.cited && <DiffSpans spans={diff.citedSpans} kind="cited" mono={mono} />}
+            {f.cited && f.actual && <span aria-hidden className="text-ink-faint">→</span>}
+            {f.actual && <DiffSpans spans={diff.actualSpans} kind="actual" mono={mono} />}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** 比对表：卡片够宽时四列并排，中等宽度三列上下排，极窄屏（<18rem）字段与结论占首行、引用与库记各占整宽避免挤成细条 */
+function FieldTable({ fields, aiFields = [] }: { fields: FieldCheck[]; aiFields?: FieldCheck["field"][] }) {
+  const hasMismatch = fields.some((f) => f.status === "mismatch");
+  const row = "grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 @2xs:grid-cols-[4.5rem_minmax(0,1fr)_auto] @2xs:gap-x-3 @lg:grid-cols-[5rem_minmax(0,1fr)_minmax(0,1fr)_5.25rem]";
+  return (
+    <div className="@container rounded-xl border border-hair bg-paper/50 px-3 py-1 text-[13.5px] @2xs:px-4">
       <div className={`${row} hidden border-b border-hair py-2 text-[12px] text-ink-faint @lg:grid`}>
         <span>字段</span>
-        <span>引用中的写法</span>
-        <span>数据库记录</span>
+        <span>引用中的写法{hasMismatch && <span className="ml-1 text-seal/80">（红线标误）</span>}</span>
+        <span>数据库记录{hasMismatch && <span className="ml-1 text-jade/85">（玉绿标正）</span>}</span>
         <span className="text-right">比对</span>
       </div>
       {fields.map((f) => {
         const mark = FIELD_MARK[f.status];
+        const isMismatch = f.status === "mismatch";
+        const diff = isMismatch ? diffFieldValues(f.field, f.cited, f.actual) : null;
         return (
-          <div key={f.field} className={`${row} gap-y-1 border-b border-hair py-2.5 leading-6 last:border-0`}>
-            <span className="col-start-1 row-start-1 text-ink-soft">{FIELD_LABEL[f.field]}</span>
-            <span className="col-start-2 row-start-1 min-w-0 break-words text-ink-soft">
-              <span className="mr-1.5 text-[11.5px] text-ink-faint @lg:hidden">引用</span>
-              <FieldValue field={f.field} value={f.cited} />
+          <div
+            key={f.field}
+            data-field-status={f.status}
+            className={`${row} gap-y-1.5 border-b border-hair py-2.5 leading-6 last:border-0 ${
+              isMismatch ? "-mx-2 my-1 rounded-lg border-b-0 border-l-2 border-l-seal bg-seal/[0.045] px-2" : ""
+            }`}
+          >
+            <span className={`col-start-1 row-start-1 ${isMismatch ? "font-semibold text-seal" : "text-ink-soft"}`}>
+              {FIELD_LABEL[f.field]}
+            </span>
+            <span className="col-start-1 col-end-3 row-start-2 min-w-0 break-words text-ink-soft @2xs:col-start-2 @2xs:col-end-3 @2xs:row-start-1">
+              <span
+                className={`mr-1.5 text-[11px] @lg:hidden ${
+                  isMismatch ? "rounded bg-seal/12 px-1 py-px font-semibold text-seal" : "text-ink-faint"
+                }`}
+              >
+                {isMismatch ? "误写" : "引用"}
+              </span>
+              {isMismatch && diff ? (
+                <>
+                  <span className="sr-only">引用写法有误：</span>
+                  <DiffSpans spans={diff.citedSpans} kind="cited" mono={f.field === "doi"} />
+                </>
+              ) : (
+                <FieldValue field={f.field} value={f.cited} />
+              )}
               {aiFields.includes(f.field) && f.cited && (
                 <span
                   className="ml-1.5 whitespace-nowrap rounded border border-ink/20 px-1 text-[11px] text-ink-faint"
@@ -64,13 +152,41 @@ function FieldTable({ fields, aiFields = [] }: { fields: FieldCheck[]; aiFields?
                 </span>
               )}
             </span>
-            <span className="col-start-2 row-start-2 min-w-0 break-words text-ink @lg:col-start-3 @lg:row-start-1">
-              <span className="mr-1.5 text-[11.5px] text-ink-faint @lg:hidden">数据库</span>
-              <FieldValue field={f.field} value={f.actual} />
+            <span className="col-start-1 col-end-3 row-start-3 min-w-0 break-words text-ink @2xs:col-start-2 @2xs:col-end-3 @2xs:row-start-2 @lg:col-start-3 @lg:col-end-4 @lg:row-start-1">
+              <span
+                className={`mr-1.5 text-[11px] @lg:hidden ${
+                  isMismatch ? "rounded bg-jade/12 px-1 py-px font-semibold text-jade" : "text-ink-faint"
+                }`}
+              >
+                {isMismatch ? "库记" : "数据库"}
+              </span>
+              {isMismatch && diff ? (
+                <>
+                  <span className="sr-only">数据库规范记录：</span>
+                  {f.field === "doi" && f.actual ? (
+                    <ins className="rounded bg-jade/12 px-1 py-0.5 no-underline">
+                      <DoiLink doi={f.actual} tone="jade" />
+                    </ins>
+                  ) : (
+                    <DiffSpans spans={diff.actualSpans} kind="actual" />
+                  )}
+                </>
+              ) : (
+                <FieldValue field={f.field} value={f.actual} />
+              )}
             </span>
-            <span className="col-start-3 row-start-1 whitespace-nowrap text-right @lg:col-start-4" style={{ color: mark.color }}>
-              <span className="mr-1 font-mono">{mark.sign}</span>
-              {mark.text}
+            <span className="col-start-2 row-start-1 whitespace-nowrap text-right @2xs:col-start-3 @lg:col-start-4" style={{ color: mark.color }}>
+              {isMismatch ? (
+                <span className="inline-flex items-center gap-0.5 rounded-full bg-seal/10 px-2 py-0.5 text-[12px] font-semibold text-seal">
+                  <span className="font-mono">{mark.sign}</span>
+                  {mark.text}
+                </span>
+              ) : (
+                <>
+                  <span className="mr-1 font-mono">{mark.sign}</span>
+                  {mark.text}
+                </>
+              )}
             </span>
           </div>
         );
@@ -83,8 +199,14 @@ function Suggestion({ text, candidate = false }: { text: string; candidate?: boo
   const [copied, setCopied] = useState(false);
   const [failed, setFailed] = useState(false);
   return (
-    <div className="relative rounded-xl border border-dashed border-ink/20 bg-paper/50 px-4 py-3 pr-24">
-      <p className="mb-1 text-[12px] text-ink-faint">{candidate ? "相近候选的写法 · 确认同一篇后再使用" : "按数据库记录生成的规范写法"}</p>
+    <div
+      className={`relative rounded-xl border border-dashed px-4 py-3 pr-24 ${
+        candidate ? "border-ink/20 bg-paper/50" : "border-jade/35 bg-jade/[0.035]"
+      }`}
+    >
+      <p className={`mb-1 text-[12px] ${candidate ? "text-ink-faint" : "font-medium text-jade"}`}>
+        {candidate ? "相近候选的写法 · 确认同一篇后再使用" : "按数据库记录生成的规范写法"}
+      </p>
       <p className="break-words font-serif text-[14.5px] leading-7 text-ink">{text}</p>
       <button
         type="button"
@@ -145,7 +267,7 @@ function AgentPanel({ state, onRun }: { state?: AgentRunState; onRun?: () => voi
       <div role="alert" className="enter mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-seal/25 bg-seal/5 px-4 py-2.5 text-[13.5px] text-seal">
         <span>AI 检索未完成：{state.error ?? "请稍后重试"}</span>
         {onRun && (
-          <button type="button" onClick={onRun} className="underline decoration-dotted underline-offset-4 hover:text-seal-deep">
+          <button type="button" onClick={onRun} className="rounded-sm underline decoration-dotted underline-offset-4 hover:text-seal-deep focus-visible:outline-2 focus-visible:outline-seal">
             重试
           </button>
         )}
@@ -187,6 +309,8 @@ export function ResultCard({
   stopped = false,
   agent,
   order = 0,
+  linkedClaims = [],
+  onCheckClaim,
 }: {
   refItem: ParsedRef;
   result?: RefResult;
@@ -195,6 +319,10 @@ export function ResultCard({
   agent?: { state?: AgentRunState; onRun?: () => void };
   /** 列表里的位置，用来错开入场 */
   order?: number;
+  /** 正文中引用了该文献的句子（导入整篇论文或试用示例论文时存在） */
+  linkedClaims?: InTextCitation[];
+  /** 一键带着 DOI（及可选论断）跳转到“正文论断核查” */
+  onCheckClaim?: (payload: { claim?: string; doi?: string; evidenceLabel?: string }) => void;
 }) {
   const verdict = result?.verdict;
   // 相近候选也默认展开：要对照比对表才能判断是不是同一篇
@@ -202,6 +330,8 @@ export function ResultCard({
   const [open, setOpen] = useState<boolean | null>(null);
   const expanded = open ?? problem;
   const meta = verdict ? VERDICT_META[verdict] : undefined;
+  const resolvedDoi = trustedClaimDoi(refItem, result);
+  const evidenceLabel = (resolvedDoi && result?.match?.title) || refItem.titleGuess || refItem.raw.slice(0, 200);
   // 这条结论以前已经显示过：这张卡是换筛选条件后重新出现的，不是刚查出来的。快速出齐，印章不再落一次
   const [settled] = useState(() => !!result && shown.has(result));
   useEffect(() => {
@@ -210,7 +340,8 @@ export function ResultCard({
 
   return (
     <article
-      className={`card enter relative overflow-hidden transition-shadow duration-500 hover:shadow-[0_1px_0_rgb(255_255_255/0.85)_inset,0_22px_44px_-26px_rgb(40_28_14/0.38)] ${settled ? "enter-quick" : ""}`}
+      id={`ref-card-${refItem.index}`}
+      className={`card enter relative scroll-mt-24 overflow-hidden transition-shadow duration-500 hover:shadow-[0_1px_0_rgb(255_255_255/0.85)_inset,0_22px_44px_-26px_rgb(40_28_14/0.38)] ${settled ? "enter-quick" : ""}`}
       style={{ "--d": `${Math.min(order, 8) * 25}ms` } as CSSProperties}
       aria-busy={!result && !stopped}
     >
@@ -219,7 +350,7 @@ export function ResultCard({
 
       <div className="grid gap-x-5 gap-y-2.5 p-4 pl-5 sm:grid-cols-[6.25rem_minmax(0,1fr)] sm:p-5 sm:pl-6">
         <div className="flex items-center gap-2.5 sm:flex-col sm:items-start sm:gap-2 sm:pt-0.5">
-          <span className="font-mono text-[12px] text-ink-faint tabular">{String(refItem.index).padStart(2, "0")}</span>
+          <span className="font-mono text-[12px] text-ink-faint tabular">{referenceLabel(refItem)}</span>
           {verdict ? <Stamp verdict={verdict} still={settled} /> : stopped ? <Stamp verdict="error" /> : <PendingStamp />}
         </div>
 
@@ -237,12 +368,35 @@ export function ResultCard({
                   target="_blank"
                   rel="noreferrer noopener"
                   title="联网检索在知网、万方、维普或期刊官网找到的论文页，可打开核对作者、刊名和卷期"
-                  className="inline-flex min-h-7 items-center text-[12.5px] text-ink-faint underline decoration-dotted underline-offset-4 hover:text-seal"
+                  className="inline-flex min-h-7 items-center rounded-sm text-[12.5px] text-ink-faint underline decoration-dotted underline-offset-4 hover:text-seal focus-visible:outline-2 focus-visible:outline-seal"
                 >
                   打开{(result.match.site ?? "来源").split("、")[0]}页面
                 </a>
               )}
-              <span className="ml-auto flex items-center gap-1">
+              <span className="ml-auto flex flex-wrap items-center gap-1">
+                {linkedClaims.length > 0 && (
+                  <span className="inline-flex h-7 items-center gap-1 rounded-full bg-paper-deep/80 px-2.5 text-[12px] text-ink-soft" title="导入论文正文中引用了该条文献的句子数">
+                    <IconBook className="text-[13px] text-seal" />
+                    正文引用 {linkedClaims.length} 处
+                  </span>
+                )}
+                {onCheckClaim && resolvedDoi && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onCheckClaim({
+                        claim: linkedClaims[0]?.cleanClaim,
+                        doi: resolvedDoi,
+                        evidenceLabel,
+                      })
+                    }
+                    title="带着此文献的 DOI（及关联正文句）跳转到“正文论断核查”"
+                    className="inline-flex h-8 items-center gap-1 rounded-full border border-rule bg-card px-2.5 text-[12.5px] text-ink-soft transition hover:border-seal/50 hover:text-seal focus-visible:outline-2 focus-visible:outline-seal"
+                  >
+                    核查论断
+                    <IconArrow className="text-[13px]" />
+                  </button>
+                )}
                 {agent?.onRun && !agent.state && (
                   <button
                     type="button"
@@ -272,6 +426,7 @@ export function ResultCard({
             </p>
           )}
 
+          {result && !expanded && <CollapsedDiffStrip fields={result.fields} />}
           {result?.agent && !agent?.state && <AgentOutcome agent={result.agent} />}
           <AgentPanel state={agent?.state} onRun={agent?.onRun} />
 
@@ -300,6 +455,31 @@ export function ResultCard({
                     </ul>
                   )}
                   {result.fields.length > 0 && <FieldTable fields={result.fields} aiFields={result.parsed.aiFields} />}
+                  {linkedClaims.length > 0 && (
+                    <div className="rounded-xl border border-hair bg-paper/55 px-4 py-3">
+                      <p className="mb-2 flex items-center gap-1.5 text-[12px] font-semibold text-ink-soft">
+                        <IconBook className="text-[13.5px] text-seal" />
+                        论文正文引用了这条文献（{linkedClaims.length} 处）
+                      </p>
+                      <ul className="space-y-2">
+                        {linkedClaims.map((item) => (
+                          <li key={item.id} className="flex flex-wrap items-start justify-between gap-2 text-[13px] leading-6 text-ink">
+                            <span className="min-w-0 flex-1 break-words font-serif">“{item.sentence}”</span>
+                            {onCheckClaim && (
+                              <button
+                                type="button"
+                                onClick={() => onCheckClaim({ claim: item.cleanClaim, doi: resolvedDoi, evidenceLabel })}
+                                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-seal/35 bg-card px-2.5 py-0.5 text-[12px] text-seal transition hover:border-seal hover:bg-seal/5 focus-visible:outline-2 focus-visible:outline-seal"
+                              >
+                                核查此句
+                                <IconArrow className="text-[12px]" />
+                              </button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                   {result.suggestion && <Suggestion text={result.suggestion} candidate={result.matchStatus === "candidate"} />}
                   {result.steps.length > 0 && (
                     <div>

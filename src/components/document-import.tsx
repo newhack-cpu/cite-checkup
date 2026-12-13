@@ -3,11 +3,27 @@
 import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import { UPLOAD_LIMIT_BYTES, UPLOAD_LIMIT_MIB } from "@/lib/deployment-limits";
 import type { HiddenTechnique, HiddenTextReport } from "@/lib/documents/hidden";
+import type { RenderedPdfPage } from "@/lib/documents/pdf-pages-client";
 import { DOCUMENT_LIMITS, type DocumentFormat, type ImportedDocument } from "@/lib/documents/types";
+import type { ParsedRef } from "@/lib/verify/types";
 import { IconCamera, IconClip } from "./icons";
+import { resolveManuscriptBaseline } from "./manuscript-session";
+import { formatClientError } from "./network-error";
 
 export interface DocumentImportProps {
-  onImport: (text: string) => void;
+  onImport: (text: string, filename?: string) => void;
+  /** 当导入的文档识别出参考文献区域时，同步回传正文部分供“正文引注联动”解析 */
+  onImportManuscript?: (payload: {
+    referencesText: string;
+    bodyText: string;
+    filename: string;
+    sourceText?: string;
+    sourceRefs?: ParsedRef[];
+    totalImportedRefs?: number;
+    citationCount?: number;
+  }) => void;
+  /** 父组件清空、载入示例、替换文本或启动核查时递增，用于立即清除过期的导入成功提示 */
+  resetKey?: number;
   disabled?: boolean;
   purpose?: "references" | "evidence";
   /** 在这个输入框里粘贴截图时也走图片识别（仅参考文献） */
@@ -88,49 +104,119 @@ async function prepareImage(file: File): Promise<Blob> {
   return new Promise((resolve, reject) => canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("图片处理失败，请重试。"))), type, 0.92));
 }
 
-export function DocumentImport({ onImport, disabled = false, purpose = "references", pasteTargetId, tourId }: DocumentImportProps) {
+export function manuscriptImportNotice(citationCount: number): string {
+  return citationCount > 0
+    ? "已填入参考文献并关联论文正文引注；点击「开始体检」后可在正文引注区联动核查。"
+    : "已填入参考文献（正文中未识别到可配对的引注标记）；请再开始核验。";
+}
+
+export function DocumentImport({ onImport, onImportManuscript, resetKey, disabled = false, purpose = "references", pasteTargetId, tourId }: DocumentImportProps) {
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const controller = useRef<AbortController | null>(null);
-  const [busy, setBusy] = useState<false | "document" | "vision">(false);
+  const resetKeyRef = useRef(resetKey);
+  const [busy, setBusy] = useState<false | "document" | "vision" | "pdf-render">(false);
+  const [confirming, setConfirming] = useState(false);
   const [document, setDocument] = useState<ImportedDocument | null>(null);
   const [vision, setVision] = useState<VisionPreview | null>(null);
-  const [visionAvailable, setVisionAvailable] = useState(false);
+  const [scannedPdf, setScannedPdf] = useState<File | null>(null);
+  const [scannedPages, setScannedPages] = useState<{ totalPages: number; pages: RenderedPdfPage[]; selected: number[] } | null>(null);
+  const [visionStatus, setVisionStatus] = useState<"checking" | "available" | "unavailable">("checking");
   const [selection, setSelection] = useState<"full" | "references">("full");
   const [preview, setPreview] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [lastResetKey, setLastResetKey] = useState(resetKey);
+  if (resetKey !== lastResetKey) {
+    setLastResetKey(resetKey);
+    setNotice(null);
+    setError(null);
+    if (!busy) {
+      setDocument(null);
+      setVision(null);
+      setScannedPdf(null);
+      setScannedPages(null);
+      setPreview("");
+    }
+  }
   const limit = purpose === "references" ? 60_000 : DOCUMENT_LIMITS.characters;
   const overLimit = preview.length > limit;
-  const allowImages = purpose === "references" && visionAvailable;
+  const showImageSlot = purpose === "references";
+  const allowImages = showImageSlot && visionStatus === "available";
 
+  useEffect(() => {
+    resetKeyRef.current = resetKey;
+  }, [resetKey]);
   useEffect(() => () => controller.current?.abort(), []);
   useEffect(() => () => vision?.thumbs.forEach((url) => URL.revokeObjectURL(url)), [vision]);
+  useEffect(() => () => scannedPages?.pages.forEach((p) => URL.revokeObjectURL(p.previewUrl)), [scannedPages]);
   useEffect(() => {
     if (purpose !== "references") return;
     const status = new AbortController();
     fetch("/api/vision", { signal: status.signal, cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
-      .then((body) => setVisionAvailable(body?.available === true))
-      .catch(() => {});
+      .then((body) => setVisionStatus(body?.available === true ? "available" : "unavailable"))
+      .catch(() => {
+        if (!status.signal.aborted) setVisionStatus("unavailable");
+      });
     return () => status.abort();
   }, [purpose]);
 
   function reset() {
     controller.current?.abort();
+    controller.current = null;
+    setBusy(false);
     setError(null);
     setNotice(null);
     setDocument(null);
     setVision(null);
+    setScannedPdf(null);
+    setScannedPages(null);
     setPreview("");
+  }
+
+  async function renderScannedPages(pdfFile: File) {
+    controller.current?.abort();
+    const next = new AbortController();
+    controller.current = next;
+    setError(null);
+    setNotice(null);
+    setBusy("pdf-render");
+    try {
+      const { renderScannedPdfTailPages } = await import("@/lib/documents/pdf-pages-client");
+      const rendered = await renderScannedPdfTailPages(pdfFile);
+      if (next.signal.aborted || next !== controller.current) {
+        rendered.pages.forEach((page) => URL.revokeObjectURL(page.previewUrl));
+        next.signal.throwIfAborted();
+        return;
+      }
+      if (!rendered.pages.length) throw new Error("未能渲染该 PDF 页面，请改用截图识别。");
+      const defaultSelected = rendered.pages.slice(-Math.min(2, rendered.pages.length)).map((p) => p.pageNumber);
+      setScannedPages({ totalPages: rendered.totalPages, pages: rendered.pages, selected: defaultSelected });
+      setScannedPdf(null);
+    } catch (err) {
+      failed(next, err);
+    } finally {
+      if (controller.current === next) { setBusy(false); controller.current = null; }
+    }
+  }
+
+  function toggleScannedPage(pageNumber: number) {
+    setScannedPages((prev) => {
+      if (!prev) return null;
+      const exists = prev.selected.includes(pageNumber);
+      if (exists) return { ...prev, selected: prev.selected.filter((n) => n !== pageNumber) };
+      if (prev.selected.length >= MAX_IMAGES) return prev;
+      return { ...prev, selected: [...prev.selected, pageNumber].sort((a, b) => a - b) };
+    });
   }
 
   function failed(next: AbortController, error: unknown) {
     if (controller.current !== next) return;
     if (next.signal.aborted) setNotice("已取消，原输入内容未变更。");
-    else setError(error instanceof Error ? error.message : "导入失败，请重试。");
+    else setError(formatClientError(error, "导入失败，请重试。"));
   }
 
   async function upload(file: File) {
@@ -144,10 +230,16 @@ export function DocumentImport({ onImport, disabled = false, purpose = "referenc
       const body = new FormData();
       body.set("file", file);
       const response = await fetch("/api/import", { method: "POST", body, signal: next.signal });
-      const result = await response.json() as ImportedDocument & { error?: string };
-      if (!response.ok) throw new Error(result.error || "文档导入失败，请重试。");
-      if (typeof result.text !== "string" || !result.metadata || !Array.isArray(result.warnings)) throw new Error("服务器返回了不完整的预览，请重试。");
+      const result = await response.json() as ImportedDocument & { error?: string; code?: string };
+      next.signal.throwIfAborted();
       if (controller.current !== next) return;
+      if (!response.ok) {
+        if (result.code === "NO_TEXT" && /\.pdf$/i.test(file.name) && allowImages) {
+          setScannedPdf(file);
+        }
+        throw new Error(result.error || "文档导入失败，请重试。");
+      }
+      if (typeof result.text !== "string" || !result.metadata || !Array.isArray(result.warnings)) throw new Error("服务器返回了不完整的预览，请重试。");
       const references = purpose === "references" && Boolean(result.references?.text);
       setDocument(result);
       setSelection(references ? "references" : "full");
@@ -173,6 +265,7 @@ export function DocumentImport({ onImport, disabled = false, purpose = "referenc
       blobs.forEach((blob, i) => body.append("image", blob, `image-${i + 1}.${blob.type === "image/png" ? "png" : "jpg"}`));
       const response = await fetch("/api/vision", { method: "POST", body, signal: next.signal });
       const result = await response.json() as { entries?: unknown; text?: unknown; warnings?: unknown; model?: unknown; error?: string };
+      next.signal.throwIfAborted();
       if (!response.ok) throw new Error(result.error || "图片识别失败，请重试。");
       if (!Array.isArray(result.entries) || typeof result.text !== "string" || !Array.isArray(result.warnings)) throw new Error("服务器返回了不完整的识别结果，请重试。");
       if (controller.current !== next) return;
@@ -217,11 +310,52 @@ export function DocumentImport({ onImport, disabled = false, purpose = "referenc
     setPreview("");
   }
 
-  function confirm() {
-    if (!preview.trim() || overLimit || disabled) return;
-    onImport(preview.trim());
+  async function confirm() {
+    if (!preview.trim() || overLimit || disabled || confirming) return;
+    const trimmed = preview.trim();
+    const bodyText = purpose === "references" && selection === "references" && document?.references
+      ? document.text.slice(0, document.references.start).trim()
+      : "";
+    const filename = document?.metadata.filename;
+    const rawRefsText = document?.references?.text.trim();
+    if (bodyText && onImportManuscript && filename) {
+      const resetAtStart = resetKeyRef.current;
+      setConfirming(true);
+      try {
+        const [{ parseReferenceList }, { extractInTextCitations }] = await Promise.all([
+          import("@/lib/verify/extract"),
+          import("@/lib/documents/in-text"),
+        ]);
+        if (resetKeyRef.current !== resetAtStart) return;
+        const { previewRefs, sourceRefs, sourceText, totalImportedRefs } = resolveManuscriptBaseline(
+          trimmed,
+          rawRefsText,
+          parseReferenceList,
+        );
+        const citations = extractInTextCitations(bodyText, previewRefs);
+        onImportManuscript({
+          referencesText: trimmed,
+          bodyText,
+          filename,
+          sourceText,
+          sourceRefs,
+          totalImportedRefs,
+          citationCount: citations.length,
+        });
+        discard();
+        setNotice(manuscriptImportNotice(citations.length));
+      } finally {
+        setConfirming(false);
+      }
+      return;
+    }
+    onImport(trimmed, filename);
     discard();
-    setNotice(purpose === "references" ? "已将确认的文字填入参考文献框；请再开始核验。" : "已将确认的文字填入证据框，来源为用户提供；请再开始证据核查。");
+    setNotice(
+      purpose === "references"
+        ? "已将确认的文字填入参考文献框；请再开始核验。"
+        : "已将确认的文字填入证据框，来源为用户提供；请再开始证据核查。",
+    );
   }
 
   const warnings = document?.warnings ?? vision?.warnings ?? [];
@@ -237,18 +371,85 @@ export function DocumentImport({ onImport, disabled = false, purpose = "referenc
           <IconClip className="text-[16px]" />
           {busy === "document" ? "正在提取文字…" : "导入文件"}
         </button>
-        {allowImages && <>
-          <input id={`${id}-image`} ref={imageInput} type="file" accept={IMAGE_ACCEPT} multiple disabled={disabled || !!busy} className="sr-only" aria-label="选择参考文献图片" onChange={event => { const files = [...(event.target.files ?? [])]; if (files.length) void recognize(files); event.target.value = ""; }} />
-          <button type="button" disabled={disabled || !!busy} onClick={() => imageInput.current?.click()} title={imageHint} className={ghost}>
+        {/* 参考文献模式下首屏即固定占位，避免 /api/vision 返回后再插入按钮导致移动端工具条换行与 CLS 抖动 */}
+        {showImageSlot && <>
+          <input id={`${id}-image`} ref={imageInput} type="file" accept={IMAGE_ACCEPT} multiple disabled={disabled || !allowImages || !!busy} className="sr-only" aria-label="选择参考文献图片" onChange={event => { const files = [...(event.target.files ?? [])]; if (files.length) void recognize(files); event.target.value = ""; }} />
+          <button
+            type="button"
+            disabled={disabled || !allowImages || !!busy}
+            onClick={() => imageInput.current?.click()}
+            title={visionStatus === "unavailable" ? "当前环境未配置视觉模型，暂不可用；可使用“导入文件”或直接粘贴文字" : imageHint}
+            className={ghost}
+          >
             <IconCamera className="text-[16px]" />
             {busy === "vision" ? "正在识别图片…" : "截图识别"}
           </button>
         </>}
         {busy && <button type="button" onClick={() => controller.current?.abort()} className="px-2 py-1 text-[13px] text-seal underline underline-offset-4">取消</button>}
       </span>
-      {(busy === "vision" || error || notice || document || vision) && <div className="order-last basis-full space-y-2">
+      {(busy === "vision" || busy === "pdf-render" || error || notice || document || vision || scannedPdf || scannedPages) && <div className="order-last basis-full space-y-2">
         {busy === "vision" && <p role="status" className="text-[13px] leading-6 text-ink-soft">DeepSeek 正在逐条转写图片中的参考文献，通常需要 5–15 秒<span className="animate-blink">▍</span></p>}
+        {busy === "pdf-render" && <p role="status" className="text-[13px] leading-6 text-ink-soft">正在浏览器本地将扫描版 PDF 末尾页面渲染为图片…<span className="animate-blink">▍</span></p>}
         {error && <p role="alert" className="text-[13px] leading-6 text-seal">{error}</p>}
+        {scannedPdf && !busy && (
+          <div className="enter flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber/35 bg-amber/[0.06] px-4 py-2.5 text-[12.5px] text-ink-soft">
+            <span>检测到无文字层的扫描版 PDF，可直接在浏览器将末尾参考文献页转为图片后识别（无需手动截图）。</span>
+            <button
+              type="button"
+              onClick={() => void renderScannedPages(scannedPdf)}
+              className="rounded-full bg-seal px-3.5 py-1 text-[12.5px] font-semibold text-card transition hover:bg-seal-deep"
+            >
+              自动渲染页面并选页识别
+            </button>
+          </div>
+        )}
+        {scannedPages && (
+          <div className="enter space-y-3 rounded-xl border border-rule bg-paper/70 p-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <p className="text-[13px] font-semibold text-ink">
+                扫描版 PDF 选页识别 · 共 {scannedPages.totalPages} 页（已渲染末尾 {scannedPages.pages.length} 页）
+              </p>
+              <span className="text-[12px] text-ink-faint">请勾选含参考文献的页面（最多 {MAX_IMAGES} 页，已选 {scannedPages.selected.length} 页）</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+              {scannedPages.pages.map((page) => {
+                const picked = scannedPages.selected.includes(page.pageNumber);
+                return (
+                  <button
+                    key={page.pageNumber}
+                    type="button"
+                    onClick={() => toggleScannedPage(page.pageNumber)}
+                    className={`overflow-hidden rounded-lg border p-1.5 text-left transition ${
+                      picked ? "border-seal bg-seal/5 ring-2 ring-seal/25" : "border-rule bg-card hover:border-ink/30"
+                    }`}
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={page.previewUrl} alt={`第 ${page.pageNumber} 页`} className="h-32 w-full rounded bg-white object-contain" />
+                    <p className={`mt-1.5 text-center font-mono text-[11.5px] ${picked ? "font-semibold text-seal" : "text-ink-faint"}`}>
+                      {picked ? "✓ " : ""}第 {page.pageNumber} 页
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={!scannedPages.selected.length || !!busy}
+                onClick={() => {
+                  const files = scannedPages.pages.filter((p) => scannedPages.selected.includes(p.pageNumber)).map((p) => p.file);
+                  if (files.length) void recognize(files);
+                }}
+                className="rounded-full bg-seal px-4 py-1.5 text-[13px] font-semibold text-card transition hover:bg-seal-deep disabled:opacity-40"
+              >
+                识别选中页的参考文献（{scannedPages.selected.length} 页）
+              </button>
+              <button type="button" onClick={() => setScannedPages(null)} className="rounded-full border border-rule px-4 py-1.5 text-[13px] text-ink-soft hover:border-ink/30">
+                取消选页
+              </button>
+            </div>
+          </div>
+        )}
         {notice && <p role="status" className="text-[13px] leading-6 text-jade">{notice}</p>}
         {(document || vision) && <div className="enter space-y-3 rounded-xl border border-rule bg-paper/70 p-4">
           {document && <>
@@ -284,7 +485,7 @@ export function DocumentImport({ onImport, disabled = false, purpose = "referenc
           {warnings.length > 0 && <ul className="list-disc space-y-1 pl-4 text-[12px] leading-5 text-ink-faint">{warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>}
           <p className="text-[12px] leading-5 text-ink-soft">确认后将替换{purpose === "references" ? "参考文献" : "证据"}输入框现有内容。{document ? "切换范围会重新载入该范围文字。" : ""}</p>
           <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={confirm} disabled={disabled || overLimit || !preview.trim()} className="rounded-full bg-seal px-4 py-1.5 text-[13px] font-semibold text-card transition hover:bg-seal-deep disabled:cursor-not-allowed disabled:opacity-40">确认并填入{purpose === "references" ? "参考文献" : "证据"}</button>
+            <button type="button" onClick={() => void confirm()} disabled={disabled || overLimit || !preview.trim() || confirming} className="rounded-full bg-seal px-4 py-1.5 text-[13px] font-semibold text-card transition hover:bg-seal-deep disabled:cursor-not-allowed disabled:opacity-40">确认并填入{purpose === "references" ? "参考文献" : "证据"}</button>
             <button type="button" onClick={discard} className="rounded-full border border-rule px-4 py-1.5 text-[13px] text-ink-soft transition hover:border-ink/30">放弃预览</button>
           </div>
         </div>}

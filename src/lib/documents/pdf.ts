@@ -8,6 +8,8 @@ import { DOCUMENT_LIMITS, DocumentImportError, throwIfAborted, type DocumentErro
 import { guardPdfWorkerSource } from "./pdf-decoder-guard";
 import { HIDDEN_WORKER_DATA, INSTRUCTION_WORKER_DATA, type HiddenTechnique } from "./hidden";
 import { PDF_HIDDEN_TEXT_OBSERVER } from "./pdf-hidden-text";
+import { reflowPdfReferences, type PdfTextPage, type ReflowedPdfText } from "./pdf-reference-layout";
+import { REFERENCE_HEADING } from "./references";
 
 // PDF parsing is CPU-heavy. The worker can be terminated on disconnect or timeout,
 // independently of PDF.js, and never receives network URLs or user file paths.
@@ -98,6 +100,16 @@ globalThis.__citePdfAbort = (code) => {
     let count = 0;
     let emptyPages = 0;
     let ocrPages = 0;
+    let afterHeading = false;
+    let remainingFragments = 24000;
+    const truncateLimit = typeof workerData.truncateAtChars === 'number' && workerData.truncateAtChars > 0
+      ? Math.floor(workerData.truncateAtChars)
+      : null;
+    let truncated = false;
+    const referenceHeading = new RegExp(workerData.referenceHeading, 'im');
+    const normalizeHeading = (value) => value
+      .replace(/[\u00a0\u3000\t ]+/g, ' ')
+      .replace(/([\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]) (?=[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff])/g, '$1');
     for (let n = 1; n <= document.numPages; n++) {
       const page = await document.getPage(n);
       const view = page.view;
@@ -105,6 +117,8 @@ globalThis.__citePdfAbort = (code) => {
       const reader = page.streamTextContent().getReader();
       let pageText = '';
       let lastY;
+      let fragments = page.rotate === 0 ? [] : null;
+      let sawHeading = false;
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -121,12 +135,30 @@ globalThis.__citePdfAbort = (code) => {
           }
           const y = tr?.[5];
           if (lastY !== undefined && y !== undefined && Math.abs(y - lastY) > 3 && !pageText.endsWith('\n')) pageText += '\n';
+          if (fragments && str.trim()) {
+            // Layout is optional. An unusually fragmented, unsupported or hidden page retains
+            // its original worker text and goes through the same hidden-text checks as before.
+            if (mask || !Array.isArray(tr) || ![tr[4], tr[5], item.width, item.height].every(Number.isFinite)
+              || fragments.length >= Math.min(8000, remainingFragments)) fragments = null;
+            else {
+              fragments.push({ x: tr[4], y: tr[5], w: item.width, h: item.height, from: pageText.length, to: pageText.length + str.length });
+              if (!sawHeading && str.length < 80) sawHeading = referenceHeading.test(normalizeHeading(str).trim());
+            }
+          }
+          if (truncateLimit !== null && count + pageText.length >= truncateLimit) {
+            truncated = true;
+            await reader.cancel().catch(() => {});
+            break;
+          }
           pageText += (mask ? mark(str, mask) : str) + (item.hasEOL ? '\n' : ' ');
           lastY = y;
-          if (count + pageText.length > workerData.limits.characters) fail('TEXT_TOO_LONG', '文档文字超过 160,000 字符，请拆分后导入。');
+          if (truncateLimit === null && count + pageText.length > workerData.limits.characters) fail('TEXT_TOO_LONG', '文档文字超过 160,000 字符，请拆分后导入。');
         }
+        if (truncated) break;
       }
-      pageText = pageText.replace(/[ \t]+\n/g, '\n').trim();
+      afterHeading ||= sawHeading || referenceHeading.test(pageText) || referenceHeading.test(normalizeHeading(pageText));
+      const raw = afterHeading && fragments ? pageText : '';
+      pageText = pageText.split('\n').map(line => line.trimEnd()).join('\n').trim();
       const observed = hiddenText?.end();
       if (observed?.runs.length) {
         // Invisible text covering most of a page is an OCR layer over a scanned image, not a hidden prompt, but only
@@ -180,12 +212,21 @@ globalThis.__citePdfAbort = (code) => {
         edits.sort((a, b) => b.at - a.at || b.order - a.order);
         for (const edit of edits) pageText = pageText.slice(0, edit.at) + edit.text + pageText.slice(edit.at);
       }
-      if (pageText) { const block = '[第 ' + n + ' 页]\n' + pageText; count += block.length + 2; pages.push(block); }
+      if (pageText) {
+        const layout = raw && !observed?.runs.length && !/[\uFDD0-\uFDEF]/.test(pageText) ? { raw, fragments, view } : undefined;
+        if (layout) remainingFragments -= fragments.length;
+        count += ('[第 ' + n + ' 页]\n').length + pageText.length + 2;
+        pages.push({ number: n, text: pageText, layout });
+      }
       else emptyPages++;
       page.cleanup();
+      if (truncated || (truncateLimit !== null && count >= truncateLimit)) {
+        if (n < document.numPages) truncated = true;
+        break;
+      }
     }
     if (!pages.length) fail('NO_TEXT', '未提取到 PDF 文字层，文件可能是扫描件。参考文献页可截图后用「拍照 / 截图识别」，或先转换为带文字层的 PDF。');
-    parentPort.postMessage({ text: pages.join('\n\n'), pageCount: document.numPages, emptyPages, ocrPages, hiddenExtras: hiddenExtras.slice(0, 50) });
+    parentPort.postMessage({ pages, pageCount: document.numPages, emptyPages, ocrPages, hiddenExtras: hiddenExtras.slice(0, 50), ...(truncated ? { truncated: true } : {}) });
   } catch (error) {
     const encrypted = error?.name === 'PasswordException';
     const known = ['ENCRYPTED', 'TOO_MANY_PAGES', 'TEXT_TOO_LONG', 'NO_TEXT'].includes(error?.code);
@@ -194,18 +235,18 @@ globalThis.__citePdfAbort = (code) => {
 })();
 `;
 
-export interface ParsedPdf {
-  /** 页面文字；隐藏文字用 hidden.ts 的标记包住 */
-  text: string;
+export interface ParsedPdf extends ReflowedPdfText {
   pageCount: number;
   emptyPages: number;
   /** 扫描件的 OCR 文字层所在的页：不可见文字占多数，且页面画了覆盖过半的图像（或文字几乎全部不可见） */
   ocrPages: number;
   /** 观察到、但没在提取文字里找到的隐藏文字 */
   hiddenExtras: { page: number; text: string; techniques: HiddenTechnique[] }[];
+  /** 启用 truncateAtChars 且提取提前停止时为 true */
+  truncated?: boolean;
 }
 
-export function parsePdf(bytes: Uint8Array, signal?: AbortSignal): Promise<ParsedPdf> {
+export function parsePdf(bytes: Uint8Array, signal?: AbortSignal, options?: { truncateAtChars?: number }): Promise<ParsedPdf> {
   throwIfAborted(signal);
   const nodeRequire = createRequire(join(process.cwd(), "package.json"));
   const root = dirname(nodeRequire.resolve("pdfjs-dist/package.json"));
@@ -228,6 +269,8 @@ export function parsePdf(bytes: Uint8Array, signal?: AbortSignal): Promise<Parse
     resourceLimits: { maxOldGenerationSizeMb: 96, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 },
     workerData: {
       bytes, limits: DOCUMENT_LIMITS, hidden: HIDDEN_WORKER_DATA, instructions: INSTRUCTION_WORKER_DATA,
+      referenceHeading: REFERENCE_HEADING.source,
+      truncateAtChars: options?.truncateAtChars,
       moduleUrl: pathToFileURL(join(root, "legacy/build/pdf.mjs")).href,
       workerUrl: pathToFileURL(workerFile).href,
       cMaps: join(root, "cmaps").replaceAll("\\", "/") + "/",
@@ -252,9 +295,12 @@ export function parsePdf(bytes: Uint8Array, signal?: AbortSignal): Promise<Parse
     const onAbort = () => finish(new DocumentImportError("CANCELLED", "已取消文档导入。", 499));
     const timer = setTimeout(() => finish(new DocumentImportError("TIMEOUT", "PDF 解析超时，请拆分文件或重新导出后重试。", 408)), DOCUMENT_LIMITS.parseMs);
     signal?.addEventListener("abort", onAbort, { once: true });
-    worker.once("message", (result: ParsedPdf & { error?: { code: DocumentErrorCode; message: string } }) => {
+    worker.once("message", (result: Omit<ParsedPdf, "text"> & { pages: PdfTextPage[]; error?: { code: DocumentErrorCode; message: string } }) => {
       if (result.error) finish(new DocumentImportError(result.error.code, result.error.message, result.error.code === "PDF_RESOURCE_LIMIT" ? 413 : 422));
-      else finish(undefined, result);
+      else {
+        const { pages, ...metadata } = result;
+        finish(undefined, { ...metadata, ...reflowPdfReferences(pages) });
+      }
     });
     worker.once("error", () => finish(new DocumentImportError("INVALID_DOCUMENT", "PDF 解析失败或超出处理资源限制，请重新导出或拆分文件。")));
     worker.once("exit", () => finish(new DocumentImportError("INVALID_DOCUMENT", "PDF 解析提前结束，请重新导出文件后重试。")));

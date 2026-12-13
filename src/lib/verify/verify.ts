@@ -114,7 +114,7 @@ async function step<T>(
     steps.push({ action, ...describe(r), ms: Date.now() - t });
     return r;
   } catch (err) {
-    steps.push({ action, detail: err instanceof Error ? err.message : "查询失败", ok: false, ms: Date.now() - t });
+    steps.push({ action, detail: err instanceof UpstreamError ? err.message : "查询失败", ok: false, ms: Date.now() - t });
     throw err;
   }
 }
@@ -179,7 +179,7 @@ function upstreamSummary(err: UpstreamError): string {
 }
 
 /** 整条只有一个 DOI（可带序号、“doi:” 或 doi.org 链接），没有题名、作者可以比对 */
-const BARE_DOI_RE = /^(?:\[\d+\]\s*|\d+[.、)]\s*)?(?:doi\s*[:：]?\s*|(?:https?:\/\/)?(?:dx\.)?doi\.org\/)?10\.\d{4,9}\/\S+$/i;
+const BARE_DOI_RE = /^(?:\[\d+\]\s*|\d+[.、)]\s*)?(?:doi\s*[:：]?\s*|(?:https?:\/\/)?(?:dx\.)?doi\.org\/)?10\.\d{4,9}(?:\/|%2f)\S+$/i;
 
 /**
  * 只贴了 DOI 的条目：拿 DOI 记录去和空的题名、作者比对，只会得出“不是同一篇”，以前因此误判成“DOI 指向另一篇文献，疑似编造”。
@@ -460,10 +460,26 @@ async function verifyCore(ref: ParsedRef, ctx: VerifyContext, extra?: ExtraEvide
             };
           });
           if (oa.record?.retraction) rec = { ...rec, retraction: oa.record.retraction };
-          // 两个数据库登记的出版年份不同、引文与 OpenAlex 一致时，不算引文写错（Crossref 把 2014 年的论文登记成 2020 年，B015）
-          const oaYear = oa.record?.year;
-          if (oaYear && ref.year && score.yearDiff !== undefined && score.yearDiff > 1 && Math.abs(ref.year - oaYear) < score.yearDiff) {
-            extraNotes.push(`Crossref 登记的出版年份为 ${recordYears(rec).join(" / ")}，OpenAlex 为 ${oaYear}；引用年份与 OpenAlex 一致或更接近，两个数据库的记录不一致，请以原文为准`);
+          // 两个数据库登记的出版年份不同、引文与 OpenAlex 一致时，不算引文写错（Crossref 把 2014 年的论文登记成 2020 年，B015；或 2017 年论文被 Crossref 登记为 2025 年转载 DOI）。
+          // OpenAlex 合并记录（不同 DOI）只采信早于主记录的原始年份且要求与引文精确一致，避免把错误的后发转载年或 ±1 容差当成已核实。
+          const mergedYear =
+            !oa.record?.year
+            && oa.merged
+            && sameMergedWork(matched, oa.merged)
+            && oa.merged.year !== undefined
+            && oa.merged.year < (rec.year ?? Infinity)
+              ? oa.merged.year
+              : undefined;
+          const oaYear = oa.record?.year ?? mergedYear;
+          const fromMerged = oa.record?.year === undefined && mergedYear !== undefined;
+          if (
+            oaYear !== undefined
+            && ref.year !== undefined
+            && score.yearDiff !== undefined
+            && score.yearDiff > 1
+            && (fromMerged ? ref.year === oaYear : Math.abs(ref.year - oaYear) < score.yearDiff)
+          ) {
+            extraNotes.push(`${SOURCE_LABEL[rec.source]} 登记的出版年份为 ${recordYears(rec).join(" / ")}，OpenAlex 为 ${oaYear}；引用年份与 OpenAlex 一致或更接近，两个数据库的记录不一致，请以原文为准`);
             rec = { ...rec, years: [...(rec.years ?? []), oaYear] };
             score = { ...score, yearDiff: Math.abs(ref.year - oaYear) };
           }
@@ -512,7 +528,7 @@ async function verifyCore(ref: ParsedRef, ctx: VerifyContext, extra?: ExtraEvide
       verdict: "error",
       confidence: 0,
       summary: err instanceof UpstreamError ? upstreamSummary(err) : "核验过程出错",
-      issues: [String((err as Error)?.message ?? err)],
+      issues: [err instanceof UpstreamError ? err.message : "核验过程中发生内部异常，请稍后重试"],
     };
   }
 }
@@ -538,7 +554,7 @@ async function withVenueAlias(
   ctx: VerifyContext,
   notes: string[],
 ): Promise<MatchScore> {
-  const cited = ref.venueGuess;
+  const cited = score.venueCitedText ?? ref.venueGuess;
   const issn = rec.issn?.[0];
   if (!cited || !issn || !score.venueCited || (score.venueScore ?? 1) >= 0.6) return score;
   try {
@@ -646,7 +662,7 @@ function judgeSame(ref: ParsedRef, rec: WorkRecord, s: MatchScore, steps: CheckS
   if (s.unlistedAuthors?.length)
     notes.push(`${UNLISTED_AUTHORS_NOTE}${s.unlistedAuthors.join("、")}（登记的作者为 ${formatAuthorsShort(rec.authors)}）；拼音登记常不全，不算写错，请对照原文核对作者`);
   if (fields.find((f) => f.field === "venue")?.status === "mismatch")
-    issues.push(`期刊名不符：引用写「${ref.venueGuess}」，数据库记录为「${rec.venue}」`);
+    issues.push(`期刊名不符：引用写「${s.venueCitedText ?? ref.venueGuess}」，数据库记录为「${rec.venue}」`);
   if (fields.find((f) => f.field === "title")?.status === "partial") notes.push("题名与数据库记录不完全一致，请核对用词");
   if (fields.find((f) => f.field === "title")?.status === "mismatch") issues.push(`题名与数据库记录不符，数据库题名为《${rec.title}》`);
   if (!ref.doi && rec.doi) {

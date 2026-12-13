@@ -1,10 +1,10 @@
 "use client";
 
 import { inkDrop } from "@/lib/motion";
+import { AGENT_BATCH_SIZE } from "@/lib/report-constants";
 import { IconSpark, IconStop } from "./icons";
 
-/** 每次批量追查最多几条：接口限制每个访客每分钟 6 次 AI 检索 */
-export const AGENT_BATCH_SIZE = 6;
+export { AGENT_BATCH_SIZE };
 
 export interface AgentBatchState {
   running: boolean;
@@ -19,6 +19,7 @@ export interface AgentBatchState {
   toolCalls: number;
   /** 正在查的条目序号 */
   current?: number;
+  currentPrintedNumber?: number;
   /** 提前结束的原因（用户停止、触发限流） */
   stopped?: string;
 }
@@ -39,7 +40,7 @@ export function AgentBatch({ eligible, batch, onRun, onStop }: { eligible: numbe
           {batch?.running ? (
             <span role="status" aria-live="polite">
               AI 正在追查第 <b className="tabular text-ink">{Math.min(batch.done + 1, batch.total)}</b> / {batch.total} 条
-              {batch.current !== undefined && <span className="text-ink-faint">（第 {String(batch.current).padStart(2, "0")} 条，检索步骤显示在它的卡片上）</span>}
+              {batch.current !== undefined && <span className="text-ink-faint">（{batch.currentPrintedNumber !== undefined ? `文献 [${batch.currentPrintedNumber}]` : `列表第 ${batch.current} 条`}，检索步骤显示在它的卡片上）</span>}
               {batch.done > 0 && <span className="text-ink-faint"> · 已确认 {batch.confirmed} 条，结论不变 {batch.unchanged} 条</span>}
             </span>
           ) : batch ? (

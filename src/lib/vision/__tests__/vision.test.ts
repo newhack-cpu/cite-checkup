@@ -15,6 +15,9 @@ function completion(args: unknown, finish = "tool_calls") {
 }
 
 beforeEach(() => {
+  vi.stubEnv("AI_PROVIDER", "");
+  vi.stubEnv("GEMINI_API_KEY", "");
+  vi.stubEnv("GOOGLE_API_KEY", "");
   vi.stubEnv("DEEPSEEK_API_KEY", "fixture-key-never-real");
   vi.stubEnv("DEEPSEEK_MODEL", "");
   vi.stubEnv("DEEPSEEK_BASE_URL", "");
@@ -82,9 +85,13 @@ describe("transcribeReferences", () => {
     await expect(transcribeReferences([{ bytes: PNG, format: "png" }])).rejects.toMatchObject({ code: "NO_REFERENCES" });
   });
 
-  it("reports model outages and missing configuration clearly", async () => {
+  it("reports model outages, auth failures and missing configuration clearly", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 401 })));
+    await expect(transcribeReferences([{ bytes: PNG, format: "png" }])).rejects.toMatchObject({ code: "MODEL_UNAVAILABLE", message: expect.stringContaining("服务端鉴权失败") });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 403 })));
+    await expect(transcribeReferences([{ bytes: PNG, format: "png" }])).rejects.toMatchObject({ code: "MODEL_UNAVAILABLE", message: expect.stringContaining("服务端鉴权失败") });
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 500 })));
-    await expect(transcribeReferences([{ bytes: PNG, format: "png" }])).rejects.toMatchObject({ code: "MODEL_UNAVAILABLE" });
+    await expect(transcribeReferences([{ bytes: PNG, format: "png" }])).rejects.toMatchObject({ code: "MODEL_UNAVAILABLE", message: expect.stringContaining("服务暂时不可用") });
     vi.stubEnv("DEEPSEEK_API_KEY", "");
     await expect(transcribeReferences([{ bytes: PNG, format: "png" }])).rejects.toMatchObject({ code: "CONFIGURATION", status: 503 });
   });

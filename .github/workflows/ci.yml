@@ -20,8 +20,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      # 项目 .npmrc 指向国内镜像，方便本机和魔搭构建；GitHub 的机器在境外，改用官方源
+      # 项目 .npmrc 指向国内镜像，方便本机和魔搭构建；GitHub 的机器在境外，改用官方源（pnpm 11 需 pnpm_config_registry 才能覆盖 .npmrc）
       npm_config_registry: https://registry.npmjs.org/
+      pnpm_config_registry: https://registry.npmjs.org/
       NEXT_TELEMETRY_DISABLED: "1"
     steps:
       - uses: actions/checkout@v4

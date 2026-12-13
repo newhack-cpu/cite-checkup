@@ -16,10 +16,10 @@ export function InkFilter() {
   );
 }
 
-/** 页眉的方印：白文"引用体检"，按传统从右列读起 */
-export function SealLogo({ className = "" }: { className?: string }) {
+/** 页眉的方印：白文"引用体检"，按传统从右列读起。开场动效期间可关闭 SVG 滤镜避免移动端逐帧重绘 */
+export function SealLogo({ className = "", inkEffect = true }: { className?: string; inkEffect?: boolean }) {
   return (
-    <svg viewBox="0 0 100 100" className={className} role="img" aria-label="引用体检" style={{ filter: "url(#ink)" }}>
+    <svg viewBox="0 0 100 100" className={className} role="img" aria-label="引用体检" style={inkEffect ? { filter: "url(#ink)" } : undefined}>
       <rect x="4" y="4" width="92" height="92" rx="9" fill="var(--color-seal)" />
       <rect x="11" y="11" width="78" height="78" rx="5" fill="none" stroke="var(--color-card)" strokeWidth="1.6" opacity="0.85" />
       <g fill="var(--color-card)" fontFamily="var(--font-serif)" fontWeight="900" fontSize="34" textAnchor="middle">

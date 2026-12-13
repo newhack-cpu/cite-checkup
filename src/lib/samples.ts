@@ -11,3 +11,19 @@ export const SAMPLE_REFERENCES = `[1] Walters, W. H., & Wilder, E. I. (2023). Fa
 [9] Wakefield, A. J., Murch, S. H., Anthony, A., Linnell, J., Casson, D. M., Malik, M., ... & Walker-Smith, J. A. (1998). Ileal-lymphoid-nodular hyperplasia, non-specific colitis, and pervasive developmental disorder in children. The Lancet, 351(9103), 637–641. https://doi.org/10.1016/S0140-6736(97)11096-0
 [10] 金旭杨. 基于深度学习的工程图像识别与分类研究[J]. 工程学研究与实用, 2025. DOI: 10.37155/2717-5316-0602-57.
 [11] 周志华. 机器学习[M]. 北京: 清华大学出版社, 2016.`;
+
+/**
+ * “试用示例论文”用的完整演示节选：正文含与 SAMPLE_REFERENCES 对应的引注 [1][4][5][6][9]，
+ * 用于演示“整篇论文导入 → 参考文献逐条体检 → 正文引注联动核查论断”的一体化工作流。
+ */
+export const SAMPLE_MANUSCRIPT = {
+  title: "示例论文节选：大模型辅助写作中的学术引用核查",
+  body: `1 引言与相关研究
+大语言模型正广泛进入学术写作流程，但其生成的参考文献存在显著的虚构与错误风险。实证研究表明，在特定样本中 GPT-3.5 生成的引文有 55% 为虚构，GPT-4 生成的引文也有 18% 为虚构，且即便使用 GPT-4，其引用的书籍章节仍有七成是编造的[1]。
+
+在序列建模与表征学习领域，长短期记忆网络（LSTM）有效缓解了梯度消失问题[4]，而完全基于注意力机制的 Transformer 架构进一步摆脱了循环结构的限制，在机器翻译任务上取得了优异表现[5]。
+
+2 学术写作中的高风险引用案例
+部分未经核查的初稿中常混入模型编造的顶刊文献，例如声称强化学习在气候政策自适应优化中取得突破性成果的相关研究[6]。此外，若写作者未核对文献的撤稿状态，还可能误引早已被期刊正式撤稿的争议研究作为论据[9]。国内经典教材对统计学习与模型评估方法给出了系统框架（周志华，2016）。`,
+  references: SAMPLE_REFERENCES,
+};

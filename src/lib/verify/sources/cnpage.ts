@@ -9,13 +9,14 @@
 // 学校 WebVPN 镜像、文库、学术搜索聚合站、机构知识库这类转载站一律不当来源。
 // 网址来自搜索结果，服务器替用户去请求：只请求公网地址，跳转逐跳检查，防止被引去访问本机、内网或云服务器元数据地址（SSRF）。
 
-import { lookup } from "node:dns/promises";
-import { isIP } from "node:net";
 import { readBoundedBytes } from "../../claims/io";
 import { decodeEntities, isCjk, stripTags } from "../normalize";
+import { privateAddress, unsafeTarget } from "../ssrf";
 import { Gate, TtlCache } from "../throttle";
 import type { Author, WorkRecord } from "../types";
 import { cnkiArticleCode } from "./cnweb";
+
+export { privateAddress, unsafeTarget };
 
 const USER_AGENT = "Mozilla/5.0 (compatible; cite-checkup/0.1; +https://github.com/newhack-cpu/cite-checkup)";
 // 知网页面平时 1 秒内返回，偶尔要 10 秒以上（2026-10-19 本机实测）；单条文献另有总时限
@@ -23,34 +24,13 @@ const PAGE_TIMEOUT_MS = 12_000;
 const MAX_PAGE_BYTES = 1_500_000;
 const MAX_REDIRECTS = 5;
 
-/** 本机、内网、链路本地（含云服务器元数据 169.254.169.254）、组播和保留地址 */
-export function privateAddress(address: string): boolean {
-  const ip = /^::ffff:/i.test(address) && isIP(address.slice(7)) === 4 ? address.slice(7) : address;
-  if (isIP(ip) === 4) {
-    const [a, b, c] = ip.split(".").map(Number);
-    return a === 0 || a === 10 || a === 127 || a >= 224
-      || (a === 100 && b >= 64 && b <= 127)
-      || (a === 169 && b === 254)
-      || (a === 172 && b >= 16 && b <= 31)
-      || (a === 192 && b === 168)
-      || (a === 192 && b === 0 && c === 0);
-  }
-  const v6 = ip.toLowerCase();
-  return v6 === "::" || v6 === "::1" || /^f[cd][0-9a-f]{2}:/.test(v6) || /^fe[89ab][0-9a-f]:/.test(v6);
-}
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** 不能请求时返回原因：只允许 http(s)、默认端口、不带账号，主机名解析出的每个地址都要是公网地址 */
-export async function unsafeTarget(url: URL, resolve: typeof lookup = lookup): Promise<string | undefined> {
-  if (url.protocol !== "http:" && url.protocol !== "https:") return "网址协议不支持";
-  if (url.username || url.password) return "网址带账号信息";
-  if (url.port && url.port !== "80" && url.port !== "443") return "网址端口不是常见的网页端口";
-  const host = url.hostname.replace(/^\[|\]$/g, "");
-  if (isIP(host)) return privateAddress(host) ? "网址指向本机或内网地址" : undefined;
+function safeDecodeUriComponent(raw: string): string | undefined {
   try {
-    const addresses = await resolve(host, { all: true, verbatim: true });
-    return addresses.length && addresses.every((a) => !privateAddress(a.address)) ? undefined : "网址指向本机或内网地址";
+    return decodeURIComponent(raw);
   } catch {
-    return "网址的域名解析失败";
+    return undefined;
   }
 }
 
@@ -290,7 +270,9 @@ export function parseCnkiArticle(html: string, code: string, url: string): PageR
       year = validYear(Number(m[3]));
       issue = issueOf(m[4]);
     }
-    authorValues = [...html.matchAll(/Scholar\/Index\/\?code=[^"'&]*&(?:amp;)?name=([^"'&<]+)/g)].map((x) => decodeURIComponent(x[1]));
+    authorValues = [...html.matchAll(/Scholar\/Index\/\?code=[^"'&]*&(?:amp;)?name=([^"'&<]+)/g)]
+      .map((x) => safeDecodeUriComponent(x[1]))
+      .filter((v): v is string => !!v);
   }
   title = title ? clean(title) : undefined;
   if (!title || !year) return { reason: "页面上没有可解析的题名和年份" };
@@ -399,13 +381,16 @@ export function parseArticleMeta(html: string, url = ""): ArticleMeta | undefine
   // 页面上期刊自己写的刊期行里的年份是刊期年份：“地球科学进展, 2023, 38(1): 57-69”“地球科学进展 ›› 2023, Vol. 38 ›› Issue (1)”
   // “Acta Agronomica Sinica, 2023, 49(4): 1065-1078”。元数据的日期空着（地球科学进展），或只写了在线首发日期
   // （作物学报写的是前一年的 2022-09-15）时，以刊期行为准，元数据里的其他年份留作其他日期
-  if (volume) {
+  if (volume && volume.length <= 32 && venue.length <= 160 && (!issue || issue.length <= 32)) {
     const text = decodeEntities(stripTags(html)).replace(/\s+/g, " ");
-    const name = venue.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const name = escapeRegExp(venue);
+    const volRe = escapeRegExp(volume);
+    const issRe = issue ? escapeRegExp(issue) : undefined;
+    const pageRe = pageFrom ? escapeRegExp(pageFrom) : undefined;
     // 不带刊名的写法（英文刊名）要卷、期、起始页都对上，免得取到页面参考文献里别的文章
-    const exact = pageFrom ? `${issue ? `\\s*[(（]\\s*0*${issue}\\s*[)）]` : ""}\\s*[:：]\\s*0*${pageFrom}(?!\\d)` : undefined;
-    const line = text.match(new RegExp(`${name}[^0-9\\p{Script=Han}]{0,8}((?:19|20)\\d{2})\\s*[,，]\\s*(?:Vol\\.?\\s*|第\\s*)?0*${volume}(?!\\d)`, "u"))
-      ?? (exact ? text.match(new RegExp(`[,，]\\s*((?:19|20)\\d{2})\\s*[,，]\\s*0*${volume}${exact}`, "u")) : null);
+    const exact = pageRe ? `${issRe ? `\\s*[(（]\\s*0*${issRe}\\s*[)）]` : ""}\\s*[:：]\\s*0*${pageRe}(?!\\d)` : undefined;
+    const line = text.match(new RegExp(`${name}[^0-9\\p{Script=Han}]{0,8}((?:19|20)\\d{2})\\s*[,，]\\s*(?:Vol\\.?\\s*|第\\s*)?0*${volRe}(?!\\d)`, "u"))
+      ?? (exact ? text.match(new RegExp(`[,，]\\s*((?:19|20)\\d{2})\\s*[,，]\\s*0*${volRe}${exact}`, "u")) : null);
     const year = validYear(Number(line?.[1]));
     if (year) years.unshift(year);
   }

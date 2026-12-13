@@ -2,13 +2,34 @@
 // 没确认的条目不导出，只在文件开头的注释里列出序号和原因，不替用户猜。导入 Zotero、EndNote、JabRef 或 LaTeX 用。
 import { localDate } from "./report-html";
 import { rewritableRecord } from "./report";
+import { printedReferenceNumber } from "./verify/extract";
 import type { Author, ParsedRef, RefResult, WorkRecord } from "./verify/types";
 
 const isCjk = (s: string) => /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(s);
 
-/** BibTeX 的特殊字符：& % $ # _ 加反斜杠，花括号去掉（数据库题名里的花括号多是排版残留），换行压成空格 */
+const SPECIAL: Record<string, string> = {
+  "\\": "\\textbackslash{}",
+  "&": "\\&",
+  "%": "\\%",
+  "$": "\\$",
+  "#": "\\#",
+  "_": "\\_",
+  "^": "\\textasciicircum{}",
+  "~": "\\textasciitilde{}",
+};
+
+/** BibTeX 的特殊字符：先去掉花括号（防注入与排版残留），再单遍转义 \ & % $ # _ ^ ~，换行压成空格 */
 function escape(s: string): string {
-  return s.replace(/[{}]/g, "").replace(/([&%$#_])/g, "\\$1").replace(/\s+/g, " ").trim();
+  return s
+    .replace(/[{}]/g, "")
+    .replace(/[\\&%$#_^~]/g, (ch) => SPECIAL[ch])
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** 清理 doi / url 字段：去掉花括号并消除换行与空白，防止截断或注入新的 BibTeX 条目 */
+function sanitizeLink(s: string): string {
+  return s.replace(/[{}]/g, "").replace(/[\r\n\s]+/g, "").trim();
 }
 
 /** 作者：西文写成“姓, 名”；中文姓名、只有一个名字的机构作者整体加花括号，避免被拆成姓和名 */
@@ -39,13 +60,24 @@ function entryType(rec: WorkRecord): { type: string; venueField: string } {
   }
 }
 
-/** 引用键：第一作者的西文姓 + 年份（如 lecun2015），中文作者或没有作者时用 ref + 原序号；重复时加 a、b、c */
+/** 26 进制字母后缀：0 -> a, ..., 25 -> z, 26 -> aa, 27 -> ab，避免超过 26 条时产出非法字符 `{` */
+function alphaSuffix(n: number): string {
+  let out = "";
+  let k = n;
+  do {
+    out = String.fromCharCode(97 + (k % 26)) + out;
+    k = Math.floor(k / 26) - 1;
+  } while (k >= 0);
+  return out;
+}
+
+/** 引用键：第一作者的西文姓 + 年份（如 lecun2015），中文作者或没有作者时用 ref + 原序号；重复时加 a、b、...、z、aa、ab */
 function citeKey(rec: WorkRecord, index: number, used: Set<string>): string {
   const family = rec.authors[0]?.family ?? "";
   const ascii = isCjk(family) ? "" : family.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z]/g, "");
   const base = `${ascii || `ref${index}`}${rec.year ?? ""}`;
   let key = base;
-  for (let i = 0; used.has(key); i++) key = base + String.fromCharCode(97 + i);
+  for (let i = 0; used.has(key); i++) key = base + alphaSuffix(i);
   used.add(key);
   return key;
 }
@@ -53,6 +85,8 @@ function citeKey(rec: WorkRecord, index: number, used: Set<string>): string {
 function entry(rec: WorkRecord, key: string, note?: string): string {
   const { type, venueField } = entryType(rec);
   const title = rec.subtitle ? `${rec.title}: ${rec.subtitle}` : rec.title;
+  const cleanDoi = rec.doi ? sanitizeLink(rec.doi) : undefined;
+  const cleanUrl = !cleanDoi && rec.url ? sanitizeLink(rec.url) : undefined;
   const fields: [string, string | undefined][] = [
     ["author", rec.authors.length ? rec.authors.map(author).join(" and ") : undefined],
     ["title", escape(title)],
@@ -61,9 +95,9 @@ function entry(rec: WorkRecord, key: string, note?: string): string {
     ["volume", rec.volume ? escape(rec.volume) : undefined],
     ["number", rec.issue ? escape(rec.issue) : undefined],
     ["pages", rec.pages ? escape(rec.pages).replace(/\s*[-–—]+\s*/g, "--") : undefined],
-    ["doi", rec.doi],
-    ["url", !rec.doi && rec.url ? rec.url : undefined],
-    ["note", note],
+    ["doi", cleanDoi || undefined],
+    ["url", cleanUrl || undefined],
+    ["note", note ? escape(note) : undefined],
   ];
   const body = fields.filter(([, v]) => v).map(([k, v]) => `  ${k} = {${v}}`).join(",\n");
   return `@${type}{${key},\n${body}\n}`;
@@ -79,20 +113,26 @@ export interface BibtexExport {
 export function buildBibtex(refs: ParsedRef[], results: Map<number, RefResult>, date = localDate()): BibtexExport {
   const used = new Set<string>();
   const entries: string[] = [];
-  const skipped: number[] = [];
+  const skippedRefs: ParsedRef[] = [];
   for (const ref of refs) {
     const r = results.get(ref.index);
     const rec = rewritableRecord(r);
     if (!r || !rec) {
-      skipped.push(ref.index);
+      skippedRefs.push(ref);
       continue;
     }
     const note = r.verdict === "retracted" ? "已撤稿 / 撤回" : r.verdict === "concern" ? "期刊发布关注声明" : undefined;
     entries.push(entry(rec, citeKey(rec, ref.index, used), note));
   }
+  const skipped = skippedRefs.map(ref => ref.index);
+  const usePositions = skippedRefs.every(ref => (printedReferenceNumber(ref) ?? ref.index) === ref.index);
+  const labels = usePositions ? `第 ${skipped.join("、")} 条` : skippedRefs.map(ref => {
+    const number = printedReferenceNumber(ref);
+    return number === undefined ? `第 ${ref.index} 条` : `[${number}]`;
+  }).join("、");
   const header = [
     `% 引用体检导出（${date}）：只含数据库确认是同一篇的 ${entries.length} 条，字段取自数据库记录。`,
-    skipped.length ? `% 没有导出 ${skipped.length} 条（第 ${skipped.join("、")} 条）：相近候选、查不到、待人工或数据库记录不全，请人工核对后自行补充。` : undefined,
+    skipped.length ? `% 没有导出 ${skipped.length} 条（${labels}）：相近候选、查不到、待人工或数据库记录不全，请人工核对后自行补充。` : undefined,
   ].filter(Boolean).join("\n");
   return { text: `${header}\n\n${entries.join("\n\n")}\n`, exported: entries.length, skipped };
 }

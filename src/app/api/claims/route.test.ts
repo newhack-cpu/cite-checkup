@@ -30,4 +30,29 @@ describe("claim HTTP API", () => {
     const response = await POST(new Request("https://local/api/claims", { method: "POST", signal: AbortSignal.abort(), headers: { "Content-Type": "application/json", "x-forwarded-for": `test-${identity++}` }, body: "{}" }));
     expect(response.status).toBe(499);
   });
+
+  it("streams NDJSON result frame when Accept requests application/x-ndjson", async () => {
+    vi.stubEnv("DEEPSEEK_API_KEY", "");
+    const response = await POST(request(
+      { claim: "The trial improved sleep.", evidenceText: "Sleep was unchanged." },
+      { Accept: "application/x-ndjson" },
+    ));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("application/x-ndjson");
+    const lines = (await response.text()).trim().split("\n").map((l) => JSON.parse(l));
+    expect(lines.at(-1)).toMatchObject({ type: "result", result: { status: "incomplete", errorCode: "CONFIGURATION" } });
+  });
+
+  it("disposes request deadline resources on 429 early return", async () => {
+    const ip = `rate-limit-dispose-${identity++}`;
+    const clearSpy = vi.spyOn(globalThis, "clearTimeout");
+    for (let i = 0; i < 6; i++) {
+      await POST(request({ claim: "C", doi: "http://localhost/internal" }, { "x-forwarded-for": ip }));
+    }
+    const callsBefore = clearSpy.mock.calls.length;
+    const blocked = await POST(request({ claim: "C", evidenceText: "T" }, { "x-forwarded-for": ip }));
+    expect(blocked.status).toBe(429);
+    expect(clearSpy.mock.calls.length).toBeGreaterThan(callsBefore);
+    clearSpy.mockRestore();
+  });
 });

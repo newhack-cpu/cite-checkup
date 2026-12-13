@@ -1,4 +1,4 @@
-import type { ClaimInput } from "./types";
+import type { CitationContext, ClaimInput } from "./types";
 
 export const MAX_CLAIM_CHARS = 2_000;
 export const MAX_EVIDENCE_CHARS = 160_000;
@@ -12,6 +12,10 @@ export function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+const DOI_BODY_CHAR = String.raw`[^\s"<>\u0000-\u001f\u007f\\]`;
+const SICI_SEGMENT = `<(?![/!?])${DOI_BODY_CHAR}*[\\d:;]${DOI_BODY_CHAR}*>`;
+const VALID_DOI_RE = new RegExp(`^10\\.\\d{4,9}\\/(?:${DOI_BODY_CHAR}|${SICI_SEGMENT})+$`, "i");
+
 export function normalizeDoi(value: string): string | undefined {
   let doi = value.trim();
   if (/^https?:\/\//i.test(doi)) {
@@ -20,13 +24,31 @@ export function normalizeDoi(value: string): string | undefined {
       if (!["doi.org", "dx.doi.org"].includes(url.hostname.toLowerCase()) || url.username || url.password || url.port || url.search || url.hash) return undefined;
       doi = decodeURIComponent(url.pathname.slice(1));
     } catch { return undefined; }
+  } else if (/%[0-9a-f]{2}/i.test(doi)) {
+    doi = doi.replace(/%([0-9a-f]{2})/gi, (full, hex: string) => {
+      const code = parseInt(hex, 16);
+      if (code >= 0x21 && code <= 0x7e && code !== 0x22 && code !== 0x25 && code !== 0x5c) return String.fromCharCode(code);
+      return full;
+    });
   }
-  if (doi.length > 2_048 || !/^10\.\d{4,9}\/[^\s<>"\\\u0000-\u001f\u007f]+$/i.test(doi)) return undefined;
+  if (doi.length > 2_048 || !VALID_DOI_RE.test(doi)) return undefined;
   return doi.toLowerCase();
 }
 
+function citationContext(value: unknown): CitationContext | undefined {
+  if (value === undefined) return;
+  if (!record(value) || Object.keys(value).length !== 3) throw new ClaimRequestError(400, "引注上下文格式不正确");
+  const { sentence, marker, reference } = value;
+  if (typeof sentence !== "string" || !sentence.trim() || sentence.length > MAX_CLAIM_CHARS ||
+      typeof marker !== "string" || !marker.trim() || marker.length > 420 || !sentence.includes(marker) ||
+      typeof reference !== "string" || !reference.trim() || reference.length > 200) {
+    throw new ClaimRequestError(400, "原句、引注标记或书目编号不正确");
+  }
+  return { sentence: sentence.trim(), marker: marker.trim(), reference: reference.trim() };
+}
+
 export function validateClaimInput(value: unknown): ClaimInput {
-  if (!record(value) || Object.keys(value).some((key) => !["claim", "doi", "evidenceText", "evidenceLabel"].includes(key))) {
+  if (!record(value) || Object.keys(value).some((key) => !["claim", "doi", "evidenceText", "evidenceLabel", "citationContext"].includes(key))) {
     throw new ClaimRequestError(400, "论断核查请求格式不正确");
   }
   if (typeof value.claim !== "string" || !value.claim.trim()) throw new ClaimRequestError(400, "请填写一条待核查的正文论断");
@@ -42,7 +64,9 @@ export function validateClaimInput(value: unknown): ClaimInput {
   if (label.length > 200) throw new ClaimRequestError(413, "来源名称最多 200 个字符");
   const doi = doiRaw ? normalizeDoi(doiRaw) : undefined;
   if (doiRaw && !doi) throw new ClaimRequestError(400, "请输入有效 DOI 或 doi.org 链接，暂不支持任意网页链接");
-  return { claim: value.claim.trim(), ...(doi ? { doi } : { evidenceText: text }), ...(label ? { evidenceLabel: label } : {}) };
+  const context = citationContext(value.citationContext);
+  return { claim: value.claim.trim(), ...(doi ? { doi } : { evidenceText: text }), ...(label ? { evidenceLabel: label } : {}),
+    ...(context && { citationContext: context }) };
 }
 
 /** Enforce bytes before JSON parsing, including clients that omit Content-Length. */

@@ -138,4 +138,50 @@ describe("cite-checkup MCP server", () => {
     const result = await client.callTool({ name: "check_claim", arguments: { claim: "Some claim.", doi: "10.1038/s41598-023-41032-5", evidence_text: "Some text." } });
     expect(result.isError).toBe(true);
   });
+
+  it("does not hardcode DeepSeek in check_claim description and does not burn hourly quota on invalid args or unconfigured AI", async () => {
+    const client = await connect();
+    const { tools } = await client.listTools();
+    const claimTool = tools.find((t) => t.name === "check_claim")!;
+    expect(claimTool.description).not.toContain("DeepSeek");
+
+    // 32 invalid calls + 32 unconfigured calls must NOT burn the 30/hr claimLimits quota
+    for (let i = 0; i < 32; i++) {
+      const bad = await client.callTool({ name: "check_claim", arguments: { claim: "Some claim.", doi: "10.1038/x", evidence_text: "Both." } });
+      expect(bad.isError).toBe(true);
+      expect((bad.content as { text: string }[])[0].text).not.toContain("限额");
+    }
+    for (let i = 0; i < 32; i++) {
+      const unconfigured = await client.callTool({ name: "check_claim", arguments: { claim: "Some claim.", evidence_text: "Source text." } });
+      expect(unconfigured.isError).toBe(true);
+      expect((unconfigured.content as { text: string }[])[0].text).not.toContain("限额");
+    }
+  });
+
+  it("forwards checkClaim onProgress events to MCP notifications/progress when progressToken is set", async () => {
+    vi.stubEnv("DEEPSEEK_API_KEY", "fixture-key-never-real");
+    const claims = await import("../../claims");
+    vi.spyOn(claims, "checkClaim").mockImplementation(async (_input, opts) => {
+      opts?.onProgress?.({ stage: "source", status: "running", label: "切分证据文本", detail: "准备片段" });
+      opts?.onProgress?.({ stage: "judge", status: "done", label: "判断完成" });
+      return {
+        status: "complete", claim: "c", verdict: "supported", explanation: "支持", citations: [], chunks: [],
+        source: { id: "s1", kind: "user_provided", label: "用户提供", retrievedAt: "2026-12-10T00:00:00Z", scope: "user_provided_text", totalChars: 10 },
+        coverage: { scope: "user_provided_text", totalChunks: 1, retrievedChunks: 1, retrievedChars: 10, method: "all-chunks" },
+        warnings: [], model: "fixture-model",
+      };
+    });
+    const client = await connect();
+    const updates: { progress: number; message?: string }[] = [];
+    const result = await client.callTool(
+      { name: "check_claim", arguments: { claim: "Test claim.", evidence_text: "Test evidence." } },
+      undefined,
+      { onprogress: (p) => updates.push({ progress: p.progress, message: p.message }) },
+    );
+    expect(result.isError).toBeFalsy();
+    expect(updates).toEqual([
+      { progress: 1, message: "切分证据文本：准备片段" },
+      { progress: 2, message: "判断完成" },
+    ]);
+  });
 });

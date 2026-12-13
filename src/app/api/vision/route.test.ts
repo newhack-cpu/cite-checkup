@@ -55,10 +55,11 @@ describe("/api/vision", () => {
     expect(vision.transcribe).not.toHaveBeenCalled();
   });
 
-  it("refuses when DeepSeek is not configured", async () => {
-    vision.status.mockReturnValue({ available: false, provider: "DeepSeek", model: "m", limits: { images: 4, totalBytes: 1 } });
+  it("refuses when AI provider is not configured and names the active provider dynamically", async () => {
+    vision.status.mockReturnValue({ available: false, provider: "Gemini", model: "gemini-2.5-flash", limits: { images: 4, totalBytes: 1 } });
     const response = await (await routes()).POST(upload([{ name: "shot.png", bytes: PNG }]));
     expect(response.status).toBe(503);
+    expect((await response.json()).error).toContain("Gemini");
   });
 
   it("limits each client to four recognitions per minute", async () => {
@@ -66,5 +67,46 @@ describe("/api/vision", () => {
     for (let i = 0; i < 4; i++) expect((await POST(upload([{ name: "s.png", bytes: PNG }], "203.0.113.20"))).status).toBe(200);
     const blocked = await POST(upload([{ name: "s.png", bytes: PNG }], "203.0.113.20"));
     expect(blocked.status).toBe(429);
+  });
+
+  it("P1 #6: invalid 400/415 requests never consume per-IP or shared hourly quota", async () => {
+    const { POST } = await routes();
+    // 45 invalid requests (> 40/hr process quota and > 4/min per-IP limit) must all fail with 400/415, never 429
+    for (let i = 0; i < 42; i++) {
+      const invalidReq = i % 3 === 0
+        ? new Request("http://localhost/api/vision", {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-forwarded-for": "198.51.100.5" },
+            body: "{}",
+          })
+        : i % 3 === 1
+          ? upload([{ name: "bad.png", bytes: PNG, field: "wrong" }], "198.51.100.5")
+          : upload([{ name: "fake.png", bytes: new TextEncoder().encode("not-an-image") }], "198.51.100.5");
+      const res = await POST(invalidReq);
+      expect([400, 415]).toContain(res.status);
+    }
+    expect(vision.transcribe).not.toHaveBeenCalled();
+
+    // Shared hourly quota & per-IP quota remain intact for a real valid request
+    const valid = await POST(upload([{ name: "real.png", bytes: PNG }], "198.51.100.5"));
+    expect(valid.status).toBe(200);
+    expect(vision.transcribe).toHaveBeenCalledTimes(1);
+  });
+
+  it("P2 #1: valid PNG in the 64 KiB overshoot band (> 8 MiB, <= 8 MiB + 64 KiB) returns 413 without consuming quota", async () => {
+    const { POST } = await routes();
+    const oversizedPng = new Uint8Array(8 * 1024 * 1024 + 1024);
+    oversizedPng.set(PNG, 0);
+    for (let i = 0; i < 6; i++) {
+      const res = await POST(upload([{ name: "big.png", bytes: oversizedPng }], "198.51.100.77"));
+      expect(res.status).toBe(413);
+      expect(await res.json()).toMatchObject({ code: "TOO_LARGE" });
+    }
+    expect(vision.transcribe).not.toHaveBeenCalled();
+
+    // Per-IP quota (4/min) was NOT consumed by the six 413 rejections
+    const ok = await POST(upload([{ name: "small.png", bytes: PNG }], "198.51.100.77"));
+    expect(ok.status).toBe(200);
+    expect(vision.transcribe).toHaveBeenCalledTimes(1);
   });
 });

@@ -3,10 +3,12 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import * as z from "zod";
+import { WindowLimit } from "../check-limits";
 import { MAX_CHECK_CHARS, MAX_CHECK_REFS } from "../check-request";
-import { checkClaim } from "../claims";
+import { checkClaim, getClaimStatus } from "../claims";
 import { createClaimLimits } from "../claims/limits";
-import { ClaimRequestError, MAX_CLAIM_CHARS, MAX_EVIDENCE_CHARS } from "../claims/request";
+import { ClaimRequestError, MAX_CLAIM_CHARS, MAX_EVIDENCE_CHARS, validateClaimInput } from "../claims/request";
+import type { ClaimInput, ClaimProgressEvent } from "../claims/types";
 import { VERDICT_META } from "../verdict-meta";
 import { parseReferenceList } from "../verify/extract";
 import { VERDICTS, type RefResult, type Verdict } from "../verify/types";
@@ -56,13 +58,42 @@ function referenceReport(results: RefResult[], counts: Record<Verdict, number>):
   return lines.join("\n");
 }
 
+/** 参考文献核验的进程内限流与并发上限（网络入口跨请求共用，防止批量并发耗尽上游额度） */
+export function createVerifyLimits(maxConcurrent = 3, perMinutePerIp = 6) {
+  const perIp = new WindowLimit(60_000, perMinutePerIp);
+  let active = 0;
+  return {
+    allowRequest(ip: string): boolean {
+      return perIp.take(ip);
+    },
+    reserve(): { error?: string; release?: () => void } {
+      if (active >= maxConcurrent) return { error: `同时进行的参考文献核验已达上限（${maxConcurrent} 项），请稍后再试。` };
+      active++;
+      let released = false;
+      return {
+        release() {
+          if (released) return;
+          released = true;
+          active--;
+        },
+      };
+    },
+  };
+}
+
 export interface ServerOptions {
   /** 单次核验最多发起几次 OpenAlex 题名检索（无 key 时每天额度有限） */
   openalexBudget?: number;
   /** 论断核查的模型额度。网络入口每个请求新建一个服务实例，要传进程内共用的一份，否则每次都重新计数 */
   claimLimits?: ReturnType<typeof createClaimLimits>;
-  /** 调用方标识（网络入口传访客 IP）：有它时论断核查另按每个调用方每分钟 6 次限次 */
+  /** 参考文献核验的并发与频率限制。网络入口跨请求共用 */
+  verifyLimits?: ReturnType<typeof createVerifyLimits>;
+  /** 调用方标识（网络入口传访客 IP）：有它时按每个调用方每分钟 6 次限次 */
   clientKey?: string;
+  /** 外部请求的取消/超时信号（如 HTTP 断连或 hosted deadline），与 MCP 自身的 extra.signal 合并 */
+  signal?: AbortSignal;
+  /** 整个请求的时限（毫秒时间戳），传递给中文期刊联网核查收尾用 */
+  deadline?: number;
 }
 
 export function createCiteCheckupServer(options: ServerOptions = {}): McpServer {
@@ -72,6 +103,9 @@ export function createCiteCheckupServer(options: ServerOptions = {}): McpServer 
   const server = new McpServer({ name: "cite-checkup", version: "0.2.0" }, { maxToolInputElements: 16 });
   // 论断核查要调用模型，和网页接口一样限次，防止客户端模型反复调用
   const claimLimits = options.claimLimits ?? createClaimLimits();
+  const verifyLimits = options.verifyLimits;
+  const combineSignal = (extraSignal: AbortSignal) =>
+    options.signal ? AbortSignal.any([extraSignal, options.signal]) : extraSignal;
 
   server.registerTool("verify_references", {
     title: "核验参考文献",
@@ -100,35 +134,45 @@ export function createCiteCheckupServer(options: ServerOptions = {}): McpServer 
     const refs = parseReferenceList(references);
     if (!refs.length) return failure("没有识别到参考文献条目，请每条一行，或用 [1]、1. 这类序号分隔。");
     if (refs.length > MAX_CHECK_REFS) return failure(`单次最多核验 ${MAX_CHECK_REFS} 条，当前识别到 ${refs.length} 条。`);
+    if (verifyLimits && options.clientKey !== undefined && !verifyLimits.allowRequest(options.clientKey)) {
+      return failure("参考文献核验请求过于频繁（每分钟最多 6 次），请稍后再试。");
+    }
+    const verifySlot = verifyLimits?.reserve();
+    if (verifySlot?.error) return failure(verifySlot.error);
+    const signal = combineSignal(extra.signal);
     const results: RefResult[] = [];
     const progressToken = extra._meta?.progressToken;
-    await verifyAll(refs, (result) => {
-      results.push(result);
-      if (progressToken !== undefined) {
-        void extra.sendNotification({
-          method: "notifications/progress",
-          params: { progressToken, progress: results.length, total: refs.length, message: `[${result.index}] ${result.summary}` },
-        }).catch(() => {});
-      }
-    }, { concurrency: 3, openalexBudget: options.openalexBudget ?? 20, signal: extra.signal });
-    extra.signal.throwIfAborted();
-    results.sort((a, b) => a.index - b.index);
-    const counts = Object.fromEntries(VERDICTS.map((v) => [v, results.filter((r) => r.verdict === v).length])) as Record<Verdict, number>;
-    return {
-      content: [{ type: "text", text: referenceReport(results, counts) }],
-      structuredContent: { total: results.length, counts, results: results.map(compactResult) },
-    };
+    try {
+      await verifyAll(refs, (result) => {
+        results.push(result);
+        if (progressToken !== undefined) {
+          void extra.sendNotification({
+            method: "notifications/progress",
+            params: { progressToken, progress: results.length, total: refs.length, message: `[${result.index}] ${result.summary}` },
+          }).catch(() => {});
+        }
+      }, { concurrency: 3, openalexBudget: options.openalexBudget ?? 20, signal, deadline: options.deadline });
+      signal.throwIfAborted();
+      results.sort((a, b) => a.index - b.index);
+      const counts = Object.fromEntries(VERDICTS.map((v) => [v, results.filter((r) => r.verdict === v).length])) as Record<Verdict, number>;
+      return {
+        content: [{ type: "text", text: referenceReport(results, counts) }],
+        structuredContent: { total: results.length, counts, results: results.map(compactResult) },
+      };
+    } finally {
+      verifySlot?.release?.();
+    }
   });
 
   server.registerTool("check_claim", {
     title: "核查论断证据",
     description:
       "Assess whether ONE claim from a manuscript is supported by ONE specific source: a DOI, or source text you provide. For a DOI " +
-      "it reads the open-access full text from Europe PMC (JATS) or arXiv when available, otherwise the Crossref/OpenAlex abstract; " +
+      "it reads the open-access full text from Europe PMC, PLOS (JATS), or arXiv when available, otherwise the Crossref/OpenAlex abstract; " +
       "source.scope in the result says which was used. Short material is searched with BM25; long material with BM25 plus " +
       "model-expanded Chinese/English query terms plus local multilingual embedding recall (when the embedding model is installed), " +
       "merged by reciprocal rank fusion and reranked by the model to 6 passages. " +
-      "DeepSeek then returns supported, partially_supported, contradicted or insufficient_evidence, and every quotation is verified " +
+      "The configured language model then returns supported, partially_supported, contradicted or insufficient_evidence, and every quotation is verified " +
       "verbatim against the retrieved passages. Only the retrieved passages are judged, not the whole paper; it does not establish " +
       "scientific truth. Provide exactly one of doi or evidence_text. The explanation is in Simplified Chinese.",
     inputSchema: {
@@ -148,14 +192,41 @@ export function createCiteCheckupServer(options: ServerOptions = {}): McpServer 
     },
     annotations: { readOnlyHint: true, openWorldHint: true },
   }, async ({ claim, doi, evidence_text, evidence_label }, extra) => {
-    if (options.clientKey !== undefined && !claimLimits.allowRequest(options.clientKey)) return failure("论断核查请求过于频繁（每分钟最多 6 次），请稍后再试。");
-    const slot = claimLimits.reserve(claim.length + 7_200);
-    if (slot.error) return failure(slot.error);
+    // 先校验参数再扣限额，防止无效输入或未配置 AI 消耗进程每小时配额
+    let input: ClaimInput;
     try {
-      const result = await checkClaim(
-        { claim, ...(doi !== undefined ? { doi } : {}), ...(evidence_text !== undefined ? { evidenceText: evidence_text } : {}), ...(evidence_label ? { evidenceLabel: evidence_label } : {}) },
-        { signal: extra.signal },
-      );
+      input = validateClaimInput({
+        claim,
+        ...(doi !== undefined ? { doi } : {}),
+        ...(evidence_text !== undefined ? { evidenceText: evidence_text } : {}),
+        ...(evidence_label ? { evidenceLabel: evidence_label } : {}),
+      });
+    } catch (error) {
+      if (error instanceof ClaimRequestError) return failure(error.message);
+      throw error;
+    }
+    if (options.clientKey !== undefined && !claimLimits.allowRequest(options.clientKey)) return failure("论断核查请求过于频繁（每分钟最多 6 次），请稍后再试。");
+    let release: (() => void) | undefined;
+    if (getClaimStatus().available) {
+      const slot = claimLimits.reserve(input.claim.length + 7_200);
+      if (slot.error) return failure(slot.error);
+      release = slot.release;
+    }
+    const signal = combineSignal(extra.signal);
+    const progressToken = extra._meta?.progressToken;
+    let progressStep = 0;
+    const onProgress = progressToken === undefined
+      ? undefined
+      : (event: ClaimProgressEvent) => {
+          progressStep++;
+          const message = event.detail ? `${event.label}：${event.detail}` : event.label;
+          void extra.sendNotification({
+            method: "notifications/progress",
+            params: { progressToken, progress: progressStep, message },
+          }).catch(() => {});
+        };
+    try {
+      const result = await checkClaim(input, { signal, onProgress });
       const structured = {
         status: result.status, verdict: result.verdict, explanation: result.explanation,
         citations: result.citations.map(({ quote, start, end }) => ({ quote, start, end })),
@@ -169,11 +240,11 @@ export function createCiteCheckupServer(options: ServerOptions = {}): McpServer 
       const text = [`判断：${result.verdict}`, result.explanation, ...(quotes.length ? ["原文引句：", ...quotes] : []), `范围：${result.source?.label ?? ""}`, ...result.warnings.map((w) => `注意：${w}`)].join("\n");
       return { content: [{ type: "text", text }], structuredContent: structured };
     } catch (error) {
-      extra.signal.throwIfAborted();
+      signal.throwIfAborted();
       if (error instanceof ClaimRequestError) return failure(error.message);
       throw error;
     } finally {
-      slot.release?.();
+      release?.();
     }
   });
 

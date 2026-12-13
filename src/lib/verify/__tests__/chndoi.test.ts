@@ -5,7 +5,7 @@ import { parseReference } from "../extract";
 import { parseChndoi } from "../sources/cnpage";
 
 // 解析页走 cnpage 的取页逻辑，会先解析域名、确认是公网地址；测试里固定成文档保留的公网地址，不联网
-vi.mock("node:dns/promises", () => ({ lookup: vi.fn(async () => [{ address: "203.0.113.10", family: 4 }]) }));
+vi.mock("node:dns/promises", () => ({ lookup: vi.fn(async () => [{ address: "93.184.216.34", family: 4 }]) }));
 
 /** 解析页的结构照 2026-10-23 实际页面：“来源”“出版年”是空的 */
 function chndoiPage(doi: string, title: string, authors: string[]): string {

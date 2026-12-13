@@ -208,4 +208,20 @@ describe("/api/check stream termination", () => {
     expect(output.at(-1)?.type).toBe("fatal");
     expect(output.some((event) => event.type === "done")).toBe(false);
   });
+
+  it("exports maxDuration = 90, uses dynamic provider name in AI notices, and times out stalled JSON reads", async () => {
+    const mod = await routes();
+    expect(mod.maxDuration).toBe(90);
+
+    ai.status.mockReturnValue({ available: true, provider: "Gemini", model: "gemini-2.5-flash" });
+    ai.prepare.mockResolvedValue({ refs: parseReferenceList(citation), model: "gemini-2.5-flash", sent: 0, supplemented: 0, rejected: 0 });
+    const output = await events(await mod.POST(request({ text: citation, mode: "ai" })));
+    expect(output.find((event) => event.type === "notice")).toMatchObject({ message: expect.stringContaining("未调用 Gemini") });
+
+    const { readJsonBody, CheckRequestError } = await import("@/lib/check-request");
+    const stalled = new ReadableStream<Uint8Array>({ start() { /* never enqueues or closes */ } });
+    const req = new Request("http://localhost/api/check", { method: "POST", body: stalled, duplex: "half" } as RequestInit);
+    await expect(readJsonBody(req, 1024, 30)).rejects.toMatchObject({ status: 408 });
+    expect(CheckRequestError).toBeDefined();
+  });
 });

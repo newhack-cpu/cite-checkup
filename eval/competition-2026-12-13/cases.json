@@ -1,0 +1,106 @@
+[
+  {
+    "id": "synthetic-paper-01",
+    "text": "【合成材料】纸纹识别试验分为调参和盲评两个阶段。调参阶段允许人工修正边界。盲评阶段只使用冻结的算法划定边界，明确禁止人工修正，实际也未作人工修正。盲评样本包括浅纹纸和深纹纸各100张，共有160张的边界与标准线吻合。报告只列合并结果，未按纹深列出吻合数。两名复核员在算法输出锁定后独立核对标准线。记录中没有复核用时数据。",
+    "cases": [
+      {
+        "claim": "盲评阶段允许人工修正纸纹边界。",
+        "expected": "contradicted",
+        "anchor": "盲评阶段只使用冻结的算法划定边界，明确禁止人工修正，实际也未作人工修正。"
+      },
+      {
+        "claim": "盲评中深纹纸的边界吻合率为95%。",
+        "expected": "insufficient_evidence",
+        "anchor": "盲评样本包括浅纹纸和深纹纸各100张，共有160张的边界与标准线吻合。报告只列合并结果，未按纹深列出吻合数。"
+      },
+      {
+        "claim": "Exactly four out of five sheets matched the reference boundary in the blind evaluation.",
+        "expected": "supported",
+        "anchor": "盲评样本包括浅纹纸和深纹纸各100张，共有160张的边界与标准线吻合。"
+      },
+      {
+        "claim": "两名复核员在算法输出锁定后独立核对标准线，且每人都在半小时内完成核对。",
+        "expected": "partially_supported",
+        "anchor": "两名复核员在算法输出锁定后独立核对标准线。记录中没有复核用时数据。"
+      }
+    ]
+  },
+  {
+    "id": "synthetic-dye-02",
+    "text": "Synthetic data. Fabric dye retention was 84% at 30 minutes and 61% at 90 minutes after immersion. No reading was taken at 60 minutes. The bath stayed at 18 °C throughout. Its pH was not recorded.",
+    "cases": [
+      {
+        "claim": "The bath stayed at 18 °C throughout the test and its initial pH was 7.0.",
+        "expected": "partially_supported",
+        "anchor": "The bath stayed at 18 °C throughout. Its pH was not recorded."
+      },
+      {
+        "claim": "从浸泡后半小时到浸泡后一个半小时，织物染料保留率下降了23个百分点。",
+        "expected": "supported",
+        "anchor": "Fabric dye retention was 84% at 30 minutes and 61% at 90 minutes after immersion."
+      },
+      {
+        "claim": "The fabric retained exactly 72% of the dye one hour after immersion.",
+        "expected": "insufficient_evidence",
+        "anchor": "Fabric dye retention was 84% at 30 minutes and 61% at 90 minutes after immersion. No reading was taken at 60 minutes."
+      },
+      {
+        "claim": "More than 80% of the dye remained in the fabric an hour and a half after immersion.",
+        "expected": "contradicted",
+        "anchor": "Fabric dye retention was 84% at 30 minutes and 61% at 90 minutes after immersion."
+      }
+    ]
+  },
+  {
+    "id": "synthetic-cabinet-03",
+    "text": "【合成材料】防潮试验用同一只空柜重复测试，每轮开始前均将柜内擦干。在相对湿度为80%且门锁扣紧的12轮中，有一轮出现了柜内凝露，该轮门封经检查完好。记录中没有各轮的柜外风速数据。另有4轮在相对湿度为80%时松开门锁，4轮均出现柜内凝露。相对湿度为50%时，门锁扣紧的8轮均未出现柜内凝露。每轮均留存柜内照片，报告未说明各轮的先后顺序。",
+    "cases": [
+      {
+        "claim": "在相对湿度为80%、门锁扣紧且柜外无风的条件下，柜内没有出现过凝露。",
+        "expected": "insufficient_evidence",
+        "anchor": "在相对湿度为80%且门锁扣紧的12轮中，有一轮出现了柜内凝露，该轮门封经检查完好。记录中没有各轮的柜外风速数据。"
+      },
+      {
+        "claim": "本次试验中，相对湿度为80%时，只要门锁扣紧且门封完好，柜内就绝不会凝露。",
+        "expected": "contradicted",
+        "anchor": "在相对湿度为80%且门锁扣紧的12轮中，有一轮出现了柜内凝露，该轮门封经检查完好。"
+      },
+      {
+        "claim": "每轮均留存了柜内照片，且各轮的试验顺序由抽签决定。",
+        "expected": "partially_supported",
+        "anchor": "每轮均留存柜内照片，报告未说明各轮的先后顺序。"
+      },
+      {
+        "claim": "相对湿度为80%时，松开门锁的4轮试验无一例外都出现了柜内凝露。",
+        "expected": "supported",
+        "anchor": "另有4轮在相对湿度为80%时松开门锁，4轮均出现柜内凝露。"
+      }
+    ]
+  },
+  {
+    "id": "synthetic-tile-04",
+    "text": "Synthetic audit. Of 80 tiles, 20 failed the first scan. Only those 20 were rescanned. Fifteen passed the rescan. Tiles were scanned in serial number order, never in random order. No scan durations were recorded.",
+    "cases": [
+      {
+        "claim": "Three quarters of the tiles that failed the first scan passed the rescan.",
+        "expected": "supported",
+        "anchor": "Of 80 tiles, 20 failed the first scan. Only those 20 were rescanned. Fifteen passed the rescan."
+      },
+      {
+        "claim": "All 20 tiles that failed the first scan were rescanned, and a different operator performed the rescan.",
+        "expected": "partially_supported",
+        "anchor": "Of 80 tiles, 20 failed the first scan. Only those 20 were rescanned."
+      },
+      {
+        "claim": "The order of tiles was randomized for the first scan.",
+        "expected": "contradicted",
+        "anchor": "Tiles were scanned in serial number order, never in random order."
+      },
+      {
+        "claim": "Among the 20 rescanned tiles, the average time per tile was shorter on the rescan than on the first scan.",
+        "expected": "insufficient_evidence",
+        "anchor": "No scan durations were recorded."
+      }
+    ]
+  }
+]

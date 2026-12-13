@@ -1,7 +1,7 @@
 // Server-side only: callers must use this from API routes, never client components.
 // The model supplies extraction arguments; only the deterministic engine may issue verdicts.
 import { cleanToolArguments } from "../tool-args";
-import { extractDoi, nameOnly, parseReference, splitReferences } from "../verify/extract";
+import { extractDoi, nameOnly, parseReference, splitReferenceEntries, stripReferenceNumbering } from "../verify/extract";
 import { alnum } from "../verify/normalize";
 import type { ParsedRef } from "../verify/types";
 
@@ -91,29 +91,104 @@ export interface AIOptions {
   onProgress?: (message: string) => void;
 }
 
-function configuration() {
-  const apiKey = process.env.DEEPSEEK_API_KEY?.trim() ?? "";
-  const model = process.env.DEEPSEEK_MODEL?.trim() || "deepseek-flash";
-  let endpoint: string | undefined;
-  let searchEndpoint: string | undefined;
+export type AIProvider = "DeepSeek" | "Gemini";
+
+export interface AIConfiguration {
+  apiKey: string;
+  model: string;
+  endpoint: string | undefined;
+  searchEndpoint: string | undefined;
+  provider: AIProvider;
+  isDeepSeek: boolean;
+}
+
+const DEFAULT_DEEPSEEK_MODEL = "deepseek-flash";
+const DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com";
+const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
+const DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai";
+
+function parseHttpsBaseUrl(raw: string): URL | undefined {
   try {
-    const base = new URL(process.env.DEEPSEEK_BASE_URL?.trim() || "https://api.deepseek.com");
+    const base = new URL(raw);
     if (base.protocol === "https:" && !base.username && !base.password && !base.search && !base.hash) {
+      return base;
+    }
+  } catch { /* Public status exposes availability, never a private URL. */ }
+  return undefined;
+}
+
+function isDeepSeekHost(url: URL): boolean {
+  const host = url.hostname.toLowerCase();
+  return host === "api.deepseek.com" || host.endsWith(".deepseek.com");
+}
+
+function geminiConfiguration(apiKey: string): AIConfiguration {
+  const model = process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
+  const base = parseHttpsBaseUrl(process.env.GEMINI_BASE_URL?.trim() || DEFAULT_GEMINI_BASE_URL);
+  const endpoint = base ? `${base.origin}${base.pathname.replace(/\/+$/, "")}/chat/completions` : undefined;
+  return {
+    apiKey,
+    model,
+    endpoint,
+    searchEndpoint: undefined,
+    provider: "Gemini",
+    isDeepSeek: false,
+  };
+}
+
+function configuration(): AIConfiguration {
+  const requested = process.env.AI_PROVIDER?.trim().toLowerCase() ?? "";
+  const deepseekKey = process.env.DEEPSEEK_API_KEY?.trim() ?? "";
+  const geminiKey = process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim() || "";
+
+  if (requested === "gemini") {
+    return geminiConfiguration(geminiKey);
+  }
+
+  if (deepseekKey || requested === "deepseek" || !geminiKey) {
+    const model = process.env.DEEPSEEK_MODEL?.trim() || DEFAULT_DEEPSEEK_MODEL;
+    const base = parseHttpsBaseUrl(process.env.DEEPSEEK_BASE_URL?.trim() || DEFAULT_DEEPSEEK_BASE_URL);
+    let endpoint: string | undefined;
+    let searchEndpoint: string | undefined;
+    if (base) {
       const path = base.pathname.replace(/\/+$/, "");
       endpoint = `${base.origin}${path}/chat/completions`;
       // The search tool lives under /v1/tools whether or not the configured base already ends in /v1
       searchEndpoint = `${base.origin}${path.replace(/\/v1$/, "")}/v1/tools/search`;
     }
-  } catch { /* Public status exposes availability, never a private URL. */ }
-  return { apiKey, model, endpoint, searchEndpoint };
+    return {
+      apiKey: deepseekKey,
+      model,
+      endpoint,
+      searchEndpoint,
+      provider: "DeepSeek",
+      isDeepSeek: base ? isDeepSeekHost(base) : false,
+    };
+  }
+
+  return geminiConfiguration(geminiKey);
 }
 
-/** 服务端 DeepSeek 配置，供 AI 检索 Agent 复用；密钥和地址都不能返回给前端。 */
+/** 服务端 AI 提供方配置（DeepSeek 默认，支持 Gemini OpenAI 兼容故障转移），供各服务端模块复用；密钥和地址都不能返回给前端。 */
 export const deepseekConfiguration = configuration;
 
-export function getAIStatus(): { available: boolean; provider: string; model: string } {
-  const { apiKey, model, endpoint } = configuration();
-  return { available: Boolean(apiKey && endpoint), provider: "DeepSeek", model };
+/**
+ * 提供方专属推理开关：
+ * - DeepSeek 官方主机附带 `thinking: { type: "disabled" }`；
+ * - Gemini 2.5 系列（如 `gemini-2.5-flash`）附带 `reasoning_effort: "none"`，避免隐藏思考消耗紧凑的 `max_tokens` 导致工具参数截断；
+ * - 其他兼容网关或旧模型不发送未知扩展字段。
+ */
+export function chatPayloadExtras(config: Pick<AIConfiguration, "isDeepSeek" | "provider" | "model">): Record<string, unknown> {
+  if (config.isDeepSeek) return { thinking: { type: "disabled" } };
+  if (config.provider === "Gemini" && /^gemini-2\.5-/i.test(config.model)) {
+    return { reasoning_effort: "none" };
+  }
+  return {};
+}
+
+export function getAIStatus(): { available: boolean; provider: AIProvider; model: string } {
+  const { apiKey, model, endpoint, provider } = configuration();
+  return { available: Boolean(apiKey && endpoint), provider, model };
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -126,14 +201,10 @@ function keysAllowed(value: Record<string, unknown>, allowed: string[]) {
   }
 }
 
-const NUMBER_PREFIX = /^\s*(?:[[［]\s*\d{1,3}\s*[\]］]|[(（]\s*\d{1,3}\s*[)）]|\d{1,3}\s*[.、)）](?!\d))\s*/;
-
 function withoutLayout(text: string): string {
   return text.replace(/\r\n?/g, "\n").split("\n")
     .filter((line) => !/^\s*(参考文献|参考资料|references?|bibliography|works cited)\s*[:：]?\s*$/i.test(line))
-    // splitReferences strips a number marker twice, so "[20] 20. U.S. Department ..." must lose both here too
-    // (the 10-17 blind-set run lost a whole batch to this check)
-    .map((line) => line.replace(NUMBER_PREFIX, "").replace(NUMBER_PREFIX, ""))
+    .map(stripReferenceNumbering)
     .join(" ").replace(/\s+/g, " ").trim();
 }
 
@@ -259,18 +330,26 @@ export function needsAIFields(ref: ParsedRef): boolean {
   return ref.titleGuess === undefined && ["journal", "conference", "preprint", "unknown"].includes(ref.kind) && !nameOnly(ref);
 }
 
-function completionArguments(value: unknown): unknown {
+function completionArguments(value: unknown, allowCompatToolCall = false): unknown {
   if (!record(value) || !Array.isArray(value.choices) || value.choices.length !== 1 || !record(value.choices[0])) {
     throw new AIError("AI 响应格式不正确");
   }
   const choice = value.choices[0];
-  if (choice.finish_reason !== "tool_calls") throw new AIError("AI 未返回完整工具调用，解析已中断");
   const message = choice.message;
+  const validFinish = choice.finish_reason === "tool_calls" ||
+    (allowCompatToolCall && choice.finish_reason === "stop" && record(message) && Array.isArray(message.tool_calls) && message.tool_calls.length === 1);
+  if (!validFinish) throw new AIError("AI 未返回完整工具调用，解析已中断");
   if (!record(message) || message.role !== "assistant" || !Array.isArray(message.tool_calls) || message.tool_calls.length !== 1) {
     throw new AIError("AI 工具调用格式不正确");
   }
   const call = message.tool_calls[0];
-  if (!record(call) || call.type !== "function" || typeof call.id !== "string" || !call.id ||
+  if (!record(call) || call.type !== "function") {
+    throw new AIError("AI 返回了不允许的工具调用");
+  }
+  const validId = allowCompatToolCall
+    ? call.id === undefined || typeof call.id === "string"
+    : typeof call.id === "string" && call.id.length > 0;
+  if (!validId ||
       !record(call.function) || call.function.name !== "verify_references" || typeof call.function.arguments !== "string") {
     throw new AIError("AI 返回了不允许的工具调用");
   }
@@ -282,12 +361,12 @@ function completionArguments(value: unknown): unknown {
   }
 }
 
-async function readResponse(response: Response, signal: AbortSignal): Promise<unknown> {
+async function readResponse(response: Response, signal: AbortSignal, provider: AIProvider): Promise<unknown> {
   if (!response.ok) {
     void response.body?.cancel().catch(() => {});
-    if (response.status === 401 || response.status === 403) throw new AIError("DeepSeek 鉴权失败，请检查服务端密钥配置", "AUTHENTICATION", response.status);
-    if (response.status === 429) throw new AIError("DeepSeek 请求过于频繁或额度不足", "RATE_LIMIT", response.status);
-    throw new AIError("DeepSeek 服务暂时不可用", "UPSTREAM_HTTP", response.status);
+    if (response.status === 401 || response.status === 403) throw new AIError(`${provider} 鉴权失败，请检查服务端密钥配置`, "AUTHENTICATION", response.status);
+    if (response.status === 429) throw new AIError(`${provider} 请求过于频繁或额度不足`, "RATE_LIMIT", response.status);
+    throw new AIError(`${provider} 服务暂时不可用`, "UPSTREAM_HTTP", response.status);
   }
   if (!/^application\/(?:[\w.+-]+\+)?json\b/i.test(response.headers.get("content-type") ?? "")) {
     void response.body?.cancel().catch(() => {});
@@ -340,18 +419,18 @@ export async function prepareAIReferences(
 ): Promise<AIPreparation> {
   if (options.signal?.aborted) throw new DOMException("核验已取消", "AbortError");
   const config = configuration();
-  if (!config.apiKey || !config.endpoint) throw new AIError("DeepSeek 服务端密钥或地址尚未正确配置", "CONFIGURATION");
+  if (!config.apiKey || !config.endpoint) throw new AIError(`${config.provider} 服务端密钥或地址尚未正确配置`, "CONFIGURATION");
   if (typeof text !== "string" || !text.trim()) throw new AIError("请先提供参考文献条目", "INVALID_INPUT");
   if (text.length > MAX_INPUT_CHARS) throw new AIError("AI 解析内容过长，最多 60,000 个字符", "INVALID_INPUT");
-  const originals = splitReferences(text);
+  const originals = splitReferenceEntries(text);
   if (originals.length === 0 || originals.length > MAX_REFERENCES) throw new AIError("AI 解析需包含 1 至 80 条文献", "INVALID_INPUT");
-  if (withoutLayout(text) !== withoutLayout(originals.join("\n"))) {
+  if (withoutLayout(text) !== originals.map(({ raw }) => raw).join(" ")) {
     throw new AIError("无法完整切分输入条目，请检查参考文献的换行和序号", "INVALID_INPUT");
   }
-  const parsed = originals.map((raw, i) => parseReference(raw, i + 1));
+  const parsed = originals.map(({ raw, printedNumber }, i) => parseReference(raw, i + 1, printedNumber));
   const sent = parsed.filter(needsAIFields);
   if (!sent.length) {
-    options.onProgress?.(`规则已解析出 ${parsed.length} 条引文的题名，无需 AI 补充，未调用 DeepSeek`);
+    options.onProgress?.(`规则已解析出 ${parsed.length} 条引文的题名，无需 AI 补充，未调用 ${config.provider}`);
     return { refs: parsed, model: config.model, sent: 0, supplemented: 0, rejected: 0 };
   }
 
@@ -366,10 +445,10 @@ export async function prepareAIReferences(
     controller.signal.addEventListener("abort", abortHandler, { once: true });
   });
   try {
-    options.onProgress?.(`规则没解析出 ${sent.length} 条引文的题名，DeepSeek 正在从原文中摘取字段`);
+    options.onProgress?.(`规则没解析出 ${sent.length} 条引文的题名，${config.provider} 正在从原文中摘取字段`);
     const payload = {
       model: config.model, stream: false, temperature: 0,
-      thinking: { type: "disabled" }, max_tokens: 16_384,
+      ...chatPayloadExtras(config), max_tokens: 16_384,
       messages: [
         { role: "system", content: SYSTEM_PROMPT },
         { role: "user", content: JSON.stringify({ references: sent.map((ref) => ({ sourceIndex: ref.index, raw: ref.raw })) }) },
@@ -389,27 +468,27 @@ export async function prepareAIReferences(
         } catch (error) {
           controller.signal.throwIfAborted();
           const code = transportCode(error);
-          const safe = new AIError("DeepSeek 网络连接失败，请稍后重试", "NETWORK_ERROR", undefined, code);
+          const safe = new AIError(`${config.provider} 网络连接失败，请稍后重试`, "NETWORK_ERROR", undefined, code);
           if (attempt === 2 || !code || !RETRYABLE_TRANSPORT_CODES.has(code)) throw safe;
           diagnostic("retry", safe, attempt);
-          options.onProgress?.("DeepSeek 连接暂时失败，正在重试一次");
+          options.onProgress?.(`${config.provider} 连接暂时失败，正在重试一次`);
           continue;
         }
         // HTTP failures and body/argument validation are intentionally outside
         // the retry catch: never repeat a rejected or completed model response.
-        return readResponse(response, controller.signal);
+        return readResponse(response, controller.signal, config.provider);
       }
-      throw new AIError("DeepSeek 网络连接失败，请稍后重试", "NETWORK_ERROR");
+      throw new AIError(`${config.provider} 网络连接失败，请稍后重试`, "NETWORK_ERROR");
     };
     const response = await Promise.race([responseTask(), interrupted]);
     controller.signal.throwIfAborted();
-    const { refs, supplemented, rejected } = supplementReferences(completionArguments(response), parsed, sent);
+    const { refs, supplemented, rejected } = supplementReferences(completionArguments(response, !config.isDeepSeek), parsed, sent);
     options.onProgress?.(`已逐条校验 ${sent.length} 条 AI 解析结果的原文依据，准备查询文献数据库`);
     return { refs, model: config.model, sent: sent.length, supplemented, rejected };
   } catch (error) {
     if (options.signal?.aborted) throw new DOMException("核验已取消", "AbortError");
-    const safe = timedOut ? new AIError("DeepSeek 解析超时", "TIMEOUT") : error instanceof AIError ? error :
-      new AIError("DeepSeek 请求失败，请稍后重试", "REQUEST_FAILED", undefined, transportCode(error));
+    const safe = timedOut ? new AIError(`${config.provider} 解析超时`, "TIMEOUT") : error instanceof AIError ? error :
+      new AIError(`${config.provider} 请求失败，请稍后重试`, "REQUEST_FAILED", undefined, transportCode(error));
     diagnostic("failure", safe);
     throw safe;
   } finally {

@@ -1,13 +1,40 @@
 import { ClaimError } from "./errors";
-import { arxivFullText, arxivIdFromDoi, europePmcFullText, type FullText } from "./fulltext";
+import { arxivFullText, arxivIdFromDoi, repositoryOrPmcFullText, plosJournal, repositoryOrPlosFullText, type FullText } from "./fulltext";
 import { readBoundedJson, retryableTransport, withDeadline } from "./io";
 import { normalizeDoi, record } from "./request";
-import { normalizeEvidence } from "./retrieval";
+import { normalizeEvidence, type SectionRange } from "./retrieval";
+import { orderedAuthors, personalName } from "./source-authors";
 import type { ClaimSource } from "./types";
 
 const MAX_ABSTRACT_CHARS = 60_000;
 
-export interface SourceEvidence { source: ClaimSource; text: string; warnings: string[] }
+export interface SourceEvidence { source: ClaimSource; text: string; sections?: SectionRange[]; warnings: string[] }
+
+// Only completed publisher/repository articles with a verified primary DOI enter this process-local cache.
+// Each text is already capped at MAX_FULLTEXT_CHARS. Readers cannot mutate another request's provenance.
+const FULLTEXT_TTL_MS = 15 * 60_000;
+const FULLTEXT_CACHE_SIZE = 32;
+const fullTextCache = new Map<string, { expires: number; evidence: SourceEvidence }>();
+
+function copyEvidence(evidence: SourceEvidence): SourceEvidence {
+  const { authors } = evidence.source;
+  return { text: evidence.text, ...(evidence.sections && { sections: evidence.sections.map(s => ({ ...s })) }), source: { ...evidence.source, ...(authors && { authors: [...authors] }) }, warnings: [...evidence.warnings] };
+}
+
+function cachedFullText(doi: string): SourceEvidence | undefined {
+  const hit = fullTextCache.get(doi);
+  if (!hit) return undefined;
+  fullTextCache.delete(doi);
+  if (hit.expires <= Date.now()) return undefined;
+  fullTextCache.set(doi, hit);
+  return copyEvidence(hit.evidence);
+}
+
+function rememberFullText(doi: string, evidence: SourceEvidence) {
+  fullTextCache.delete(doi);
+  fullTextCache.set(doi, { expires: Date.now() + FULLTEXT_TTL_MS, evidence: copyEvidence(evidence) });
+  if (fullTextCache.size > FULLTEXT_CACHE_SIZE) fullTextCache.delete(fullTextCache.keys().next().value!);
+}
 
 export function stripAbstractMarkup(value: string): string {
   const named: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
@@ -64,9 +91,9 @@ async function fetchRecord(url: URL, parent?: AbortSignal): Promise<unknown | nu
   }, parent, 15_000);
 }
 
-function source(doi: string, kind: ClaimSource["kind"], title: unknown, text: string): ClaimSource {
+function source(doi: string, kind: ClaimSource["kind"], title: unknown, text: string, authors?: string[]): ClaimSource {
   const cleanTitle = typeof title === "string" ? stripAbstractMarkup(title).slice(0, 500) : "";
-  return { id: "source-1", kind, label: kind === "crossref_abstract" ? "Crossref 摘要" : "OpenAlex 摘要", title: cleanTitle || undefined, doi,
+  return { id: "source-1", kind, label: kind === "crossref_abstract" ? "Crossref 摘要" : "OpenAlex 摘要", title: cleanTitle || undefined, ...(authors && { authors }), doi,
     url: `https://doi.org/${encodeURIComponent(doi).replace(/%2F/gi, "/")}`, retrievedAt: new Date().toISOString(), scope: "abstract", totalChars: text.length };
 }
 
@@ -83,45 +110,58 @@ function arxivPreprint(message: Record<string, unknown> | undefined): string | u
   return undefined;
 }
 
-/** 依次尝试 Europe PMC 开放全文、arXiv 预印本全文；都取不到返回 undefined，调用方退回摘要 */
-async function openFullText(doi: string, message: Record<string, unknown> | undefined, signal: AbortSignal | undefined, warnings: string[]): Promise<SourceEvidence | undefined> {
-  const ownArxiv = arxivIdFromDoi(doi);
-  const preprint = ownArxiv ? undefined : arxivPreprint(message);
-  const attempts: [() => Promise<FullText | null>, string?][] = [];
-  if (!ownArxiv) attempts.push([() => europePmcFullText(doi, signal)]);
-  if (ownArxiv) attempts.push([() => arxivFullText(ownArxiv, signal)]);
-  if (preprint) attempts.push([() => arxivFullText(preprint, signal), `正式发表版本没有可读取的开放全文，改用出版社登记的 arXiv 预印本 ${preprint}。`]);
-  for (const [attempt, note] of attempts) {
-    try {
-      const full = await attempt();
-      if (!full) continue;
-      const crossrefTitle = Array.isArray(message?.title) && typeof message.title[0] === "string" ? stripAbstractMarkup(message.title[0]).slice(0, 500) : undefined;
-      const text = normalizeEvidence(full.text);
-      return {
-        source: { id: "source-1", kind: full.kind, label: full.kind === "europepmc_fulltext" ? "Europe PMC 开放全文" : "arXiv 预印本全文", title: crossrefTitle || full.title,
-          doi, url: full.url, retrievedAt: new Date().toISOString(), scope: "full_text", totalChars: text.length },
-        text, warnings: [...warnings, ...(note ? [note] : []), ...full.warnings],
-      };
-    } catch {
-      signal?.throwIfAborted();
-      warnings.push("开放全文获取未完成，改用数据库摘要。");
-    }
-  }
-  return undefined;
-}
+const FULLTEXT_LABELS: Record<FullText["kind"], string> = {
+  pmc_oa_fulltext: "PMC 开放存储全文",
+  europepmc_fulltext: "Europe PMC 开放全文", plos_fulltext: "PLOS 出版社开放全文", arxiv_fulltext: "arXiv 预印本全文",
+};
 
 /**
- * DOI 证据：先查 Crossref 记录，再依次尝试 Europe PMC 开放全文和 arXiv 预印本全文，都取不到时用 Crossref / OpenAlex 摘要。
+ * DOI 证据：优先使用已核对的开放全文，PLOS 另有固定地址的出版社 XML；取不到时退回数据库摘要。
  * 只访问白名单数据源，每个数据源最多重试一次传输错误；fullText: false 时只取摘要。
  */
 export async function fetchDoiEvidence(inputDoi: string, signal?: AbortSignal, options: { fullText?: boolean } = {}): Promise<SourceEvidence> {
   const doi = normalizeDoi(inputDoi);
   if (!doi) throw new ClaimError("SOURCE_UNAVAILABLE", "DOI 格式不正确");
   signal?.throwIfAborted();
+  const allowFullText = options.fullText !== false;
+  if (allowFullText) {
+    const hit = cachedFullText(doi);
+    if (hit) return hit;
+  }
   const warnings: string[] = [];
   let failed = false;
+  let fullTextFailed = false;
   let message: Record<string, unknown> | undefined;
+  let crossrefAuthors: string[] | undefined;
   let crossrefAbstract: SourceEvidence | undefined;
+  const attemptFullText = async (read: () => Promise<FullText | null>, note?: string) => {
+    let full: FullText | null;
+    try {
+      full = await read();
+    } catch {
+      signal?.throwIfAborted();
+      fullTextFailed = true;
+      return undefined;
+    }
+    signal?.throwIfAborted();
+    if (!full) return undefined;
+    const crossrefTitle = Array.isArray(message?.title) && typeof message.title[0] === "string" ? stripAbstractMarkup(message.title[0]).slice(0, 500) : undefined;
+    const text = normalizeEvidence(full.text);
+    const authors = full.authors ?? (full.kind === "arxiv_fulltext" ? undefined : crossrefAuthors);
+    const evidence: SourceEvidence = {
+      source: { id: "source-1", kind: full.kind, label: FULLTEXT_LABELS[full.kind], title: crossrefTitle || full.title,
+        doi, url: full.url, ...(authors && { authors }), retrievedAt: new Date().toISOString(), scope: "full_text", totalChars: text.length },
+      text, ...(full.sections && { sections: full.sections }), warnings: [...(note ? [note] : []), ...full.warnings],
+    };
+    if (full.kind !== "arxiv_fulltext") rememberFullText(doi, evidence);
+    return evidence;
+  };
+  const hasPublisher = allowFullText && !!plosJournal(doi);
+  if (hasPublisher) {
+    // Both JATS endpoints independently identify the article. No Crossref lookup is needed on a successful cold read.
+    const full = await attemptFullText(() => repositoryOrPlosFullText(doi, signal));
+    if (full) return full;
+  }
   const crossref = new URL(`https://api.crossref.org/works/${encodeURIComponent(doi)}`);
   if (process.env.CROSSREF_MAILTO?.trim()) crossref.searchParams.set("mailto", process.env.CROSSREF_MAILTO.trim());
   try {
@@ -129,24 +169,39 @@ export async function fetchDoiEvidence(inputDoi: string, signal?: AbortSignal, o
     if (value !== null) {
       if (!record(value) || !record(value.message) || typeof value.message.DOI !== "string" || normalizeDoi(value.message.DOI) !== doi) throw new ClaimError("SOURCE_UNAVAILABLE", "Crossref 返回记录与请求 DOI 不一致");
       message = value.message;
+      crossrefAuthors = orderedAuthors(message.author, row => personalName(row.given, row.family) ?? row.name);
       const raw = value.message.abstract;
       if (typeof raw === "string" && raw.length <= MAX_ABSTRACT_CHARS) {
         const text = stripAbstractMarkup(raw);
-        if (text.length >= 20) crossrefAbstract = { source: source(doi, "crossref_abstract", Array.isArray(value.message.title) ? value.message.title[0] : undefined, text), text, warnings };
+        if (text.length >= 20) crossrefAbstract = { source: source(doi, "crossref_abstract", Array.isArray(value.message.title) ? value.message.title[0] : undefined, text, crossrefAuthors), text, warnings };
       }
     }
   } catch {
     signal?.throwIfAborted();
     failed = true;
   }
-  if (options.fullText !== false) {
-    const full = await openFullText(doi, message, signal, warnings);
-    if (full) return full;
+  if (allowFullText) {
+    const ownArxiv = arxivIdFromDoi(doi);
+    if (!hasPublisher && !ownArxiv) {
+      const full = await attemptFullText(() => repositoryOrPmcFullText(doi, signal));
+      if (full) return full;
+    }
+    const preprint = ownArxiv ?? arxivPreprint(message);
+    if (preprint) {
+      const note = ownArxiv
+        ? undefined
+        : fullTextFailed
+          ? `正式发表版本的开放全文获取失败或超时，改用出版社登记的 arXiv 预印本 ${preprint}。`
+          : `正式发表版本没有可读取的开放全文，改用出版社登记的 arXiv 预印本 ${preprint}。`;
+      const full = await attemptFullText(() => arxivFullText(preprint, signal), note);
+      if (full) return full;
+    }
+    if (fullTextFailed) warnings.push("开放全文获取未完成，改用数据库摘要。");
   }
   if (crossrefAbstract) return crossrefAbstract;
   warnings.push(failed ? "Crossref 查询未完成，已尝试 OpenAlex 摘要。" : "Crossref 未提供可用摘要，已尝试 OpenAlex 摘要。");
   const openalex = new URL(`https://api.openalex.org/works/doi:${encodeURIComponent(doi)}`);
-  openalex.searchParams.set("select", "doi,title,abstract_inverted_index,is_retracted");
+  openalex.searchParams.set("select", "doi,title,abstract_inverted_index,is_retracted,authorships");
   if (process.env.OPENALEX_API_KEY?.trim()) openalex.searchParams.set("api_key", process.env.OPENALEX_API_KEY.trim());
   try {
     const value = await fetchRecord(openalex, signal);
@@ -156,7 +211,8 @@ export async function fetchDoiEvidence(inputDoi: string, signal?: AbortSignal, o
         const text = reconstructAbstract(value.abstract_inverted_index);
         if (text.length >= 10) {
           if (value.is_retracted === true) warnings.push("OpenAlex 将该记录标记为已撤稿；片段文字相符不代表结论可信，请人工复核。");
-          return { source: source(doi, "openalex_abstract", value.title, text), text, warnings };
+          const authors = orderedAuthors(value.authorships, row => record(row.author) ? row.author.display_name : undefined);
+          return { source: source(doi, "openalex_abstract", value.title, text, authors), text, warnings };
         }
       }
     }

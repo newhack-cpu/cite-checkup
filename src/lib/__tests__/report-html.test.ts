@@ -27,4 +27,12 @@ describe("printable HTML report", () => {
     expect(localDate(new Date(2026, 9, 19, 1, 30))).toBe("2026-10-19");
     expect(localTime(new Date(2026, 9, 19, 1, 30))).toMatch(/^2026-10-19 01:30（UTC[+-]\d{1,2}(?::\d{2})?）$/);
   });
+
+  it("exports a printable source quote and a clickable DOI with balanced parentheses", () => {
+    const url = "https://doi.org/10.1016/S0140-6736(97)11096-0";
+    const html = reportHtml("> 文中实际引用的句子。\n\n- **本句核查来源**：（来源 " + url + ")", "审计");
+    expect(html).toContain("<blockquote>文中实际引用的句子。</blockquote>");
+    expect(html).toContain("<strong>本句核查来源</strong>");
+    expect(html).toContain(`<a href="${url}">${url}</a>)`);
+  });
 });

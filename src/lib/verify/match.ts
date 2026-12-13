@@ -45,6 +45,8 @@ export interface MatchScore {
   venueScore?: number;
   /** 引文里写的期刊名能否被单独识别出来 */
   venueCited: boolean;
+  /** 剥离误拼题名前缀后的引文刊名（仅在清洗后与 ref.venueGuess 不同时写入） */
+  venueCitedText?: string;
   /** 引文 DOI 与数据库 DOI 是否一致；任一方没有 DOI 时为 undefined */
   doiMatch?: boolean;
   /** DOI 相同，但引文题名和登记题名语种不同（中文引文对只登记英文题名的记录），题名没法比，改比作者、年份和卷页 */
@@ -114,6 +116,39 @@ export function venueSimilarity(cited: string, actual: string, actualShort?: str
   }
   if (leadingMatch(cited, actual) || (actualShort && leadingMatch(cited, actualShort))) return 1;
   return Math.max(fuzzyRecall(cited, actual), actualShort ? fuzzyRecall(cited, actualShort) : 0);
+}
+
+/**
+ * 启发式解析不知道数据库规范题名：遇到带问号、引号或分号的题名或非常规作者段时，
+ * ref.venueGuess 可能把题名（或其后半段）连同真实刊名一起拼进来。
+ * 仅当存在句末标点分隔且前半段确属数据库题名（逐字母子串，或高词元覆盖且末词在题名中）时，
+ * 才剥离这段题名前缀，保留其后的真实刊名再做严格比对（如 Neural Networks 仍判不符）。
+ */
+export function cleanCitedVenue(venueGuess: string, fullTitle: string): string {
+  const titleAlnum = alnum(fullTitle);
+  if (titleAlnum.length < 12) return venueGuess;
+  const titleTokens = tokenSet(fullTitle);
+  let bestTail: string | undefined;
+  for (const m of venueGuess.matchAll(/[.?!。？！]\s+/g)) {
+    const head = venueGuess.slice(0, m.index).trim();
+    const tail = venueGuess.slice(m.index + m[0].length).trim();
+    if (tail.length < 2) continue;
+    const headAlnum = alnum(head);
+    const exactInTitle = headAlnum.length >= 12 && titleAlnum.includes(headAlnum);
+    const headTokens = tokenize(head);
+    const lastToken = headTokens[headTokens.length - 1];
+    const tokenInTitle =
+      !exactInTitle &&
+      new Set(headTokens).size >= 3 &&
+      !!lastToken &&
+      titleTokens.has(lastToken) &&
+      recall(head, titleTokens) >= 0.85;
+    if (exactInTitle || tokenInTitle) {
+      bestTail = tail;
+      if (exactInTitle && titleAlnum.endsWith(headAlnum)) break;
+    }
+  }
+  return bestTail ?? venueGuess;
 }
 
 const PARTICLES = new Set(["van", "von", "de", "del", "della", "der", "den", "da", "di", "du", "dos", "das", "la", "le", "ten", "ter", "bin", "al", "el"]);
@@ -204,7 +239,7 @@ function leftoverWords(plain: string, rec: WorkRecord): number {
 }
 
 const ORGANIZATION_RE =
-  /\b(?:committee|council|commission|organi[sz]ation|association|society|institute|agency|department|ministry|office|bureau|centre|center|foundation|consortium|board|administration|authority|corporation|international|inc|ltd|gmbh|team|group)\b|委员会|协会|学会|研究院|研究所|中心|组织/i;
+  /\b(?:committee|council|commission|organi[sz]ation|association|society|institute|agency|department|ministry|office|bureau|centres?|centers?|foundation|consortium|board|administration|authority|corporation|international|inc|ltd|gmbh|team|group)\b|委员会|协会|学会|研究院|研究所|中心|组织/i;
 
 /**
  * 记录里的作者全是机构名（没有名、名称里有 Committee、Society 等，或是 IUCN 这样的全大写缩写）。
@@ -313,7 +348,7 @@ export function scoreCandidate(ref: ParsedRef, rec: WorkRecord): MatchScore {
   // 题名：数据库题名在引文里出现了多少；如果猜出了引文题名，再反向看引文题名有多少在数据库题名里。
   // 化学式这类题名在数据库里常被拆开（W18O49 ↔ W 18 O 49），去掉空格和标点后整段出现也算一致。
   // 卷号、页码、"剩余词"只在去掉链接和 DOI 的文本里找，链接里的数字和词不算
-  const plain = ref.raw.replace(/https?:\/\/\S+/gi, " ").replace(/\b(?:doi\s*[:：]?\s*)?10\.\d{4,9}\/\S+/gi, " ");
+  const plain = ref.raw.replace(/https?:\/\/\S+/gi, " ").replace(/\b(?:doi\s*[:：]?\s*)?10\.\d{4,9}(?:\/|%2f)\S+/gi, " ");
   const rawAlnum = alnum(ref.raw);
   const mainAlnum = alnum(main);
   const forward = mainAlnum.length >= 20 && rawAlnum.includes(mainAlnum)
@@ -419,12 +454,15 @@ export function scoreCandidate(ref: ParsedRef, rec: WorkRecord): MatchScore {
   // 期刊：中文引文对英文期刊名（或反过来）没法比，直接跳过
   let venueScore: number | undefined;
   let venueCited = false;
+  let venueCitedText: string | undefined;
   if (rec.venue && isCjk(rec.venue.trim()[0] ?? "") === (ref.lang === "zh")) {
     if (ref.venueGuess) {
       venueCited = true;
-      venueScore = venueSimilarity(ref.venueGuess, rec.venue, rec.venueShort);
+      const citedVenue = cleanCitedVenue(ref.venueGuess, full);
+      if (citedVenue !== ref.venueGuess) venueCitedText = citedVenue;
+      venueScore = venueSimilarity(citedVenue, rec.venue, rec.venueShort);
       // 中文刊名只差括号里的“自然科学版”这类副刊名，算同一本刊
-      if (venueScore < 0.75 && chineseVenueFits(ref.venueGuess, rec.venue)) venueScore = 0.75;
+      if (venueScore < 0.75 && chineseVenueFits(citedVenue, rec.venue)) venueScore = 0.75;
     } else {
       venueScore = Math.max(fuzzyRecall(rec.venue, ref.raw), rec.venueShort ? fuzzyRecall(rec.venueShort, ref.raw) : 0);
     }
@@ -494,7 +532,7 @@ export function scoreCandidate(ref: ParsedRef, rec: WorkRecord): MatchScore {
 
   return {
     titleScore, titleMissing, authorRatio, firstAuthor, authorOrderOk, authorListMismatch, authorsReordered, yearDiff, volumeHit, pageHit,
-    issueHit, venueScore, venueCited, doiMatch, crossLanguage, citedVolumeWrong, citedPageWrong, unlistedAuthors,
+    issueHit, venueScore, venueCited, ...(venueCitedText ? { venueCitedText } : {}), doiMatch, crossLanguage, citedVolumeWrong, citedPageWrong, unlistedAuthors,
     composite, same, partial,
   };
 }
@@ -571,7 +609,7 @@ export function fieldChecks(ref: ParsedRef, rec: WorkRecord, s: MatchScore): Fie
             : !s.venueCited || s.venueScore >= 0.6
               ? "partial"
               : "mismatch",
-      cited: ref.venueGuess,
+      cited: s.venueCitedText ?? ref.venueGuess,
       actual: rec.venue,
     });
   }

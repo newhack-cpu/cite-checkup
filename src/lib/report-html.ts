@@ -6,7 +6,28 @@ const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
 
 /** 行内文字：先还原 Markdown 转义，再做 HTML 转义，最后把网址做成链接 */
 function inline(text: string): string {
-  return escapeHtml(unescapeMarkdown(text)).replace(/https?:\/\/[^\s<>"'，；。、）)]+/g, (url) => `<a href="${url}">${url}</a>`);
+  // 报告生成器的字段标题使用加粗；用户提供的文字在生成 Markdown 时已转义。
+  const label = /^\*\*([^*\n]+)\*\*/.exec(text);
+  const rest = unescapeMarkdown(label ? text.slice(label[0].length) : text);
+  const linked: string[] = [];
+  let pos = 0;
+  for (const m of rest.matchAll(/https?:\/\/[^\s<>"'，；。、）]+/g)) {
+    let url = m[0];
+    let opens = 0;
+    for (let i = 0; i < url.length; i++) {
+      const ch = url[i];
+      if (ch === "(") opens++;
+      if (ch === ")") {
+        if (opens === 0) { url = url.slice(0, i); break; }
+        opens--;
+      }
+    }
+    const escaped = escapeHtml(url);
+    linked.push(escapeHtml(rest.slice(pos, m.index)), `<a href="${escaped}">${escaped}</a>`);
+    pos = m.index + url.length;
+  }
+  linked.push(escapeHtml(rest.slice(pos)));
+  return (label ? `<strong>${escapeHtml(unescapeMarkdown(label[1]))}</strong>` : "") + linked.join("");
 }
 
 const STYLE = `
@@ -17,6 +38,7 @@ h1 { font-size: 26px; margin: 0 0 12px; color: #943e32; }
 h2 { font-size: 18px; margin: 28px 0 8px; padding-top: 14px; border-top: 1px dashed #d8d3c4; }
 h3 { font-size: 15px; margin: 18px 0 6px; }
 p { margin: 6px 0; }
+blockquote { margin: 8px 0; padding-left: 12px; border-left: 3px solid #b79482; }
 ul { margin: 6px 0; padding-left: 1.4em; }
 li { margin: 3px 0; }
 a { color: #943e32; word-break: break-all; }
@@ -47,6 +69,9 @@ export function reportHtml(markdown: string, title: string): string {
       closeList();
       const level = heading[1].length;
       out.push(`<h${level}>${inline(heading[2])}</h${level}>`);
+    } else if (line.startsWith("> ")) {
+      closeList();
+      out.push(`<blockquote>${inline(line.slice(2))}</blockquote>`);
     } else if (line.startsWith("- ")) {
       if (!inList) out.push("<ul>");
       inList = true;

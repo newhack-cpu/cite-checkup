@@ -656,3 +656,217 @@ describe("Chinese citation against a DOI record registered only in English", () 
     expect(result.matchStatus).not.toBe("confirmed");
   });
 });
+
+describe("retraction notice prefix, doiPath encoding, and error sanitization", () => {
+  it("flags Crossref 'Retraction: <title>' notice without updated-by as retracted, never verified", async () => {
+    const notice: CrossrefItem = {
+      DOI: "10.1000/retraction-notice",
+      title: ["Retraction: Deep learning for medical image segmentation"],
+      author: [{ family: "Smith", given: "John" }],
+      issued: { "date-parts": [[2021]] },
+      "container-title": ["Journal of Medical Imaging"],
+      type: "journal-article",
+    };
+    fixture(notice, { searchItems: [notice] });
+    const result = await check("Smith J. Deep learning for medical image segmentation. Journal of Medical Imaging, 2021. DOI: 10.1000/retraction-notice");
+    expect(result.verdict).toBe("retracted");
+    expect(result.issues.join("")).toContain("已被撤稿");
+  });
+
+  it("does not double-encode %XX in doiPath while encoding raw < and > in SICI DOIs", async () => {
+    const { doiPath } = await import("../sources/crossref");
+    expect(doiPath("10.1002/%28SICI%291097-0266")).toBe("10.1002/%28SICI%291097-0266");
+    expect(doiPath("10.1002/(sici)1097-0266(199708)18:7<509::aid-smj882>3.0.co;2-z")).toBe(
+      "10.1002/(sici)1097-0266(199708)18%3A7%3C509%3A%3Aaid-smj882%3E3.0.co%3B2-z",
+    );
+  });
+
+  it("sanitizes unexpected non-UpstreamError messages instead of echoing raw Error.message to clients", async () => {
+    const { verifyReference } = await import("../verify");
+    const explodingRef = parseReference("Smith J. Unexpected internal failure test. Journal of Tests, 2022.", 1);
+    const badExtra = {
+      candidates: [
+        Object.defineProperty(
+          { source: "crossref" as const, title: "x", authors: [] },
+          "title",
+          { get() { throw new SyntaxError("internal secret path /app/src/secret.ts"); } },
+        ),
+      ],
+      steps: [],
+    };
+    vi.stubGlobal("fetch", async () => Response.json({ message: { items: [] } }));
+    const result = await verifyReference(explodingRef, { openalexBudget: { left: 0 } }, badExtra);
+    expect(result.verdict).toBe("error");
+    expect(result.issues.join("")).not.toContain("/app/src/secret.ts");
+    expect(result.issues[0]).toBe("核验过程中发生内部异常，请稍后重试");
+    expect(result.steps.map((s) => s.detail).join("")).not.toContain("/app/src/secret.ts");
+  });
+
+  it("P0 #1: flags fabricated trailing coauthor on 'A survey...' title as mismatch rather than verified", async () => {
+    const realTwoAuthor: CrossrefItem = {
+      DOI: "10.1000/survey-dl",
+      title: ["A survey of deep learning"],
+      author: [{ family: "LeCun", given: "Yann" }, { family: "Bengio", given: "Yoshua" }],
+      issued: { "date-parts": [[2015]] },
+      "container-title": ["Nature"],
+      volume: "521",
+      issue: "7553",
+      page: "436-444",
+      type: "journal-article",
+    };
+    fixture(realTwoAuthor, { searchItems: [realTwoAuthor] });
+    const result = await check("LeCun, Y., Bengio, Y., & Fakeauthor, Z. A survey of deep learning[J]. Nature, 2015, 521(7553): 436-444.");
+    expect(result.verdict).toBe("mismatch");
+    expect(result.issues.join("")).toContain("作者");
+  });
+
+  it("P1 #2: cross-checks publication year against OpenAlex sameMergedWork (e.g. Vaswani 2017 vs Crossref 2025 reprint)", async () => {
+    const vaswaniCrossref: CrossrefItem = {
+      DOI: "10.65215/pc26a033",
+      title: ["Attention Is All You Need"],
+      author: [
+        { family: "Vaswani", given: "Ashish" },
+        { family: "Shazeer", given: "Noam" },
+        { family: "Parmar", given: "Niki" },
+        { family: "Polosukhin", given: "Illia" },
+      ],
+      issued: { "date-parts": [[2025]] },
+      "container-title": ["Advances in Neural Information Processing Systems"],
+      type: "proceedings-article",
+    };
+    vi.stubGlobal("fetch", async (input: string) => {
+      const url = new URL(input);
+      if (url.hostname === "api.crossref.org" && url.pathname === "/works") {
+        return Response.json({ message: { items: [vaswaniCrossref] } });
+      }
+      if (url.hostname === "api.openalex.org" && url.pathname.startsWith("/works/doi:")) {
+        return Response.json({
+          id: "https://openalex.org/W2626778328",
+          doi: "https://doi.org/10.48550/arxiv.1706.03762",
+          title: "Attention Is All You Need",
+          authorships: [{ author: { display_name: "Ashish Vaswani" } }],
+          publication_year: 2017,
+          is_retracted: false,
+        });
+      }
+      return Response.json({ results: [] });
+    });
+    const result = await check(
+      "A. Vaswani, N. Shazeer, N. Parmar, I. Polosukhin. Attention is all you need[C]. Advances in Neural Information Processing Systems, 2017: 5998-6008.",
+    );
+    expect(result.verdict).toBe("verified");
+    expect(result.issues).toEqual([]);
+    expect(result.notes.some((n) => n.includes("2025") && n.includes("2017"))).toBe(true);
+
+    // P1 #3: merged year requires exact match — ±1 off merged 2017 (2016 or 2018) must be mismatch
+    for (const wrongYear of [2016, 2018]) {
+      const bad = await check(
+        `A. Vaswani, N. Shazeer, N. Parmar, I. Polosukhin. Attention is all you need[C]. Advances in Neural Information Processing Systems, ${wrongYear}: 5998-6008.`,
+      );
+      expect(bad.verdict, `Vaswani ${wrongYear}`).toBe("mismatch");
+      expect(bad.issues.join("")).toContain("年份不符");
+    }
+  });
+
+  it("P1 #3: rejects later oa.merged.year (Crossref 2015 + merged 2022) for cited 2021/2022/2023 and uses dynamic source label", async () => {
+    const cr2015: CrossrefItem = {
+      DOI: "10.1038/nature14539",
+      title: ["Deep learning"],
+      author: [
+        { family: "LeCun", given: "Yann" },
+        { family: "Bengio", given: "Yoshua" },
+        { family: "Hinton", given: "Geoffrey" },
+      ],
+      issued: { "date-parts": [[2015]] },
+      "container-title": ["Nature"],
+      volume: "521",
+      issue: "7553",
+      page: "436-444",
+      type: "journal-article",
+    };
+    vi.stubGlobal("fetch", async (input: string) => {
+      const url = new URL(input);
+      if (url.hostname === "api.crossref.org" && url.pathname.startsWith("/works/")) {
+        return Response.json({ message: cr2015 });
+      }
+      if (url.hostname === "api.openalex.org" && url.pathname.startsWith("/works/doi:")) {
+        return Response.json({
+          id: "https://openalex.org/W2919115771",
+          doi: "https://doi.org/10.9999/reprint-2022",
+          title: "Deep learning",
+          authorships: [{ author: { display_name: "Yann LeCun" } }],
+          publication_year: 2022,
+          is_retracted: false,
+        });
+      }
+      return Response.json({ results: [] });
+    });
+
+    for (const wrongYear of [2021, 2022, 2023]) {
+      const res = await check(
+        `LeCun, Y., Bengio, Y., & Hinton, G. (${wrongYear}). Deep learning. Nature, 521(7553), 436-444. https://doi.org/10.1038/nature14539`,
+      );
+      expect(res.verdict, `cited ${wrongYear}`).toBe("mismatch");
+      expect(res.issues.join("")).toContain("年份不符");
+    }
+
+    // Also verify non-Crossref primary record (doi-csl) uses its own SOURCE_LABEL in the note
+    vi.resetModules();
+    vi.stubGlobal("fetch", async (input: string) => {
+      const url = new URL(input);
+      if (url.hostname === "doi.org" && url.pathname.startsWith("/ra/")) {
+        return Response.json([{ DOI: "10.48550/arxiv.1706.03762", RA: "DataCite" }]);
+      }
+      if (url.hostname === "doi.org") {
+        return Response.json({
+          DOI: "10.48550/arxiv.1706.03762",
+          title: "Attention Is All You Need",
+          author: [{ family: "Vaswani", given: "Ashish" }],
+          issued: { "date-parts": [[2025]] },
+        });
+      }
+      if (url.hostname === "api.openalex.org" && url.pathname.startsWith("/works/doi:")) {
+        return Response.json({
+          id: "https://openalex.org/W2626778328",
+          doi: "https://doi.org/10.5555/orig-2017",
+          title: "Attention Is All You Need",
+          authorships: [{ author: { display_name: "Ashish Vaswani" } }],
+          publication_year: 2017,
+          is_retracted: false,
+        });
+      }
+      return Response.json({ results: [] });
+    });
+    const cslRes = await check("Vaswani A. Attention is all you need[J]. arXiv preprint arXiv:1706.03762, 2017.");
+    expect(cslRes.verdict).toBe("verified");
+    expect(cslRes.notes.some((n) => n.includes("DOI 注册机构 登记的出版年份") && !n.includes("Crossref 登记的出版年份"))).toBe(true);
+  });
+
+  it("P0 #2: verifyReference flags APA ellipsis fabricated trailing author as mismatch (not verified)", async () => {
+    const lancet: CrossrefItem = {
+      DOI: "10.1016/s0140-6736(20)30183-5",
+      title: ["Clinical features of patients infected with 2019 novel coronavirus in Wuhan, China"],
+      author: [
+        { family: "Huang", given: "Chaolin" },
+        { family: "Wang", given: "Yeming" },
+        { family: "Li", given: "Xingwang" },
+        { family: "Ren", given: "Lili" },
+        { family: "Zhao", given: "Jianping" },
+        { family: "Hu", given: "Yi" },
+        { family: "Cao", given: "Bin" },
+      ],
+      issued: { "date-parts": [[2020]] },
+      "container-title": ["The Lancet"],
+      volume: "395",
+      issue: "10223",
+      page: "497-506",
+      type: "journal-article",
+    };
+    fixture(lancet, { searchItems: [lancet] });
+    const res = await check(
+      "Huang, C., Wang, Y., Li, X., Ren, L., Zhao, J., Hu, Y., ... & Fakeauthor, Z. (2020). Clinical features of patients infected with 2019 novel coronavirus in Wuhan, China. The Lancet, 395(10223), 497-506. https://doi.org/10.1016/S0140-6736(20)30183-5",
+    );
+    expect(res.verdict).toBe("mismatch");
+    expect(res.issues.join("")).toContain("作者");
+  });
+});

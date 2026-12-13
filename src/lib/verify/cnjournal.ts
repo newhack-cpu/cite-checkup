@@ -150,7 +150,7 @@ export async function lookupChineseJournal(
       steps.push({ action, ...describe(r), ms: Date.now() - t });
       return r;
     } catch (error) {
-      const detail = run.aborted && !signal?.aborted ? "联网检索时限已到，这一步没有完成" : error instanceof Error ? error.message : "查询失败";
+      const detail = run.aborted && !signal?.aborted ? "联网检索时限已到，这一步没有完成" : error instanceof UpstreamError ? error.message : "查询失败";
       steps.push({ action, detail, ok: false, ms: Date.now() - t });
       throw error;
     }

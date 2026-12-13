@@ -70,13 +70,13 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 describe("Netlify route-wide request deadline", () => {
-  it.each(["check", "agent"] as const)("cancels a stalled %s body at 50 seconds before starting work", async (route) => {
+  it.each(["check", "agent", "claims"] as const)("cancels a stalled %s body at 15 seconds with 408 before starting work and clears the route deadline", async (route) => {
     const { POST } = await routes[route]();
     const upload = await delayedInput(route);
     const response = POST(upload.request);
-    await vi.advanceTimersByTimeAsync(50_000);
-    expect((await response).status).toBe(504);
-    expect(await (await response).json()).toMatchObject({ error: expect.stringContaining("尚未完成") });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect((await response).status).toBe(408);
+    expect(await (await response).json()).toMatchObject({ error: expect.stringContaining("超时") });
     expect(upload.cancel).toHaveBeenCalledOnce();
     expect(pending[route]).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);

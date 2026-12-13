@@ -1,0 +1,193 @@
+{
+  "fixtureSha256": "c50d924737301f77525ffafef073b638b428bfa01c8557af96ee2e93b520df73",
+  "rows": [
+    {
+      "id": "ED-1",
+      "expected": "supported",
+      "actual": "supported",
+      "complete": true,
+      "correct": true,
+      "elapsedMs": 46942,
+      "model": "deepseek-flash",
+      "source": "europepmc_fulltext",
+      "quotes": 1,
+      "located": 1,
+      "parts": 0
+    },
+    {
+      "id": "ED-2",
+      "expected": "contradicted",
+      "actual": "insufficient_evidence",
+      "complete": true,
+      "correct": false,
+      "elapsedMs": 4538,
+      "model": "deepseek-flash",
+      "source": "europepmc_fulltext",
+      "quotes": 1,
+      "located": 1,
+      "parts": 0
+    },
+    {
+      "id": "ED-3",
+      "expected": "partially_supported",
+      "actual": "partially_supported",
+      "complete": true,
+      "correct": true,
+      "elapsedMs": 6229,
+      "model": "deepseek-flash",
+      "source": "europepmc_fulltext",
+      "quotes": 4,
+      "located": 4,
+      "parts": 2
+    },
+    {
+      "id": "FN-1",
+      "expected": "contradicted",
+      "actual": "contradicted",
+      "complete": true,
+      "correct": true,
+      "elapsedMs": 56542,
+      "model": "deepseek-flash",
+      "source": "europepmc_fulltext",
+      "quotes": 1,
+      "located": 1,
+      "parts": 0
+    },
+    {
+      "id": "FN-2",
+      "expected": "supported",
+      "actual": "supported",
+      "complete": true,
+      "correct": true,
+      "elapsedMs": 3084,
+      "model": "deepseek-flash",
+      "source": "europepmc_fulltext",
+      "quotes": 1,
+      "located": 1,
+      "parts": 0
+    },
+    {
+      "id": "FN-3",
+      "expected": "insufficient_evidence",
+      "actual": "insufficient_evidence",
+      "complete": true,
+      "correct": true,
+      "elapsedMs": 4936,
+      "model": "deepseek-flash",
+      "source": "europepmc_fulltext",
+      "quotes": 2,
+      "located": 2,
+      "parts": 0
+    }
+  ],
+  "retest": [
+    {
+      "id": "ED-1",
+      "expected": "supported",
+      "actual": "insufficient_evidence",
+      "complete": true,
+      "correct": false,
+      "elapsedMs": 23318,
+      "model": "deepseek-flash",
+      "source": "openalex_abstract",
+      "quotes": 1,
+      "located": 1,
+      "parts": 0
+    },
+    {
+      "id": "ED-2",
+      "expected": "contradicted",
+      "actual": "insufficient_evidence",
+      "complete": true,
+      "correct": false,
+      "elapsedMs": 35815,
+      "model": "deepseek-flash",
+      "source": "openalex_abstract",
+      "quotes": 1,
+      "located": 1,
+      "parts": 0
+    },
+    {
+      "id": "ED-3",
+      "expected": "partially_supported",
+      "actual": "partially_supported",
+      "complete": true,
+      "correct": true,
+      "elapsedMs": 41764,
+      "model": "deepseek-flash",
+      "source": "openalex_abstract",
+      "quotes": 1,
+      "located": 1,
+      "parts": 2
+    },
+    {
+      "id": "FN-1",
+      "expected": "contradicted",
+      "actual": "insufficient_evidence",
+      "complete": true,
+      "correct": false,
+      "elapsedMs": 50990,
+      "model": "deepseek-flash",
+      "source": "europepmc_fulltext",
+      "quotes": 1,
+      "located": 1,
+      "parts": 0
+    },
+    {
+      "id": "FN-2",
+      "expected": "supported",
+      "actual": "supported",
+      "complete": true,
+      "correct": true,
+      "elapsedMs": 3795,
+      "model": "deepseek-flash",
+      "source": "europepmc_fulltext",
+      "quotes": 1,
+      "located": 1,
+      "parts": 0
+    },
+    {
+      "id": "FN-3",
+      "expected": "insufficient_evidence",
+      "actual": "insufficient_evidence",
+      "complete": true,
+      "correct": true,
+      "elapsedMs": 6124,
+      "model": "deepseek-flash",
+      "source": "europepmc_fulltext",
+      "quotes": 2,
+      "located": 2,
+      "parts": 0
+    }
+  ],
+  "publisherReplay": [
+    {
+      "id": "ED-1",
+      "expected": "supported",
+      "verdict": "supported",
+      "source": "plos_fulltext",
+      "model": "deepseek-flash",
+      "status": "complete",
+      "quotes": 1
+    },
+    {
+      "id": "ED-2",
+      "expected": "contradicted",
+      "verdict": "contradicted",
+      "source": "plos_fulltext",
+      "model": "deepseek-flash",
+      "status": "complete",
+      "quotes": 2
+    },
+    {
+      "id": "ED-3",
+      "expected": "partially_supported",
+      "verdict": "partially_supported",
+      "source": "plos_fulltext",
+      "model": "deepseek-flash",
+      "status": "complete",
+      "quotes": 3
+    }
+  ],
+  "publisherXmlSha256": "18acae39e5cfbb8832a6ab616f49de795af8130ef9b1be52e03028febb202cb2"
+}

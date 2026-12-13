@@ -27,6 +27,12 @@ function result(index: number, verdict: Verdict, match?: WorkRecord, extra: Part
 const refs = [1, 2, 3, 4].map((i) => parseReference(`[${i}] 引文 ${i}`, i));
 
 describe("buildBibtex", () => {
+  it("identifies skipped manuscript references by their printed labels", () => {
+    const source = [parseReference("A paper lacking confirmation.", 1, 8), parseReference("Another unconfirmed work.", 2, 5)];
+    const out = buildBibtex(source, new Map());
+    expect(out.skipped).toEqual([1, 2]);
+    expect(out.text).toContain("（[8]、[5]）");
+  });
   it("exports confirmed records with database fields and lists the rest by number", () => {
     const results = new Map<number, RefResult>([
       [1, result(1, "verified", nature)],
@@ -77,5 +83,43 @@ describe("buildBibtex", () => {
     const out = buildBibtex(refs.slice(0, 2), new Map([[1, result(1, "unverifiable")]]), "2026-11-16");
     expect(out.exported).toBe(0);
     expect(out.text).not.toContain("@");
+  });
+
+  it("sanitizes doi/url against BibTeX breakout injection and escapes backslash, caret, and tilde", () => {
+    const hostile: WorkRecord = {
+      ...nature,
+      title: "$L^2$-norm and $\\alpha$-decay ~10% \\input{secret}",
+      doi: undefined,
+      url: "https://example.com/a}\n@misc{injected,\n  note={pwned",
+    };
+    const out = buildBibtex(refs.slice(0, 1), new Map([[1, result(1, "verified", hostile)]]), "2026-11-16");
+    expect(out.text).toContain("title = {\\$L\\textasciicircum{}2\\$-norm and \\$\\textbackslash{}alpha\\$-decay \\textasciitilde{}10\\% \\textbackslash{}inputsecret}");
+    expect(out.text).not.toContain("\n@misc{injected");
+    expect(out.text).toContain("url = {https://example.com/a@miscinjected,note=pwned}");
+
+    const braceDoi: WorkRecord = { ...nature, doi: "10.1000/a{b}\r\nc" };
+    const out2 = buildBibtex(refs.slice(0, 1), new Map([[1, result(1, "verified", braceDoi)]]), "2026-11-16");
+    expect(out2.text).toContain("doi = {10.1000/abc}");
+  });
+
+  it("generates valid lowercase base-26 cite keys past 26 colliding entries (aa, ab instead of '{')", () => {
+    const count = 30;
+    const manyRefs = Array.from({ length: count }, (_, i) => parseReference(`[${i + 1}] Smith 2023 #${i + 1}`, i + 1));
+    const results = new Map<number, RefResult>(
+      manyRefs.map((r) => [
+        r.index,
+        result(r.index, "verified", { ...nature, authors: [{ family: "Smith", given: "John" }], year: 2023, title: `Paper ${r.index}` }),
+      ]),
+    );
+    const out = buildBibtex(manyRefs, results, "2026-11-16");
+    const keys = [...out.text.matchAll(/^@article\{([^,]+),/gm)].map((m) => m[1]);
+    expect(keys).toHaveLength(count);
+    expect(new Set(keys).size).toBe(count);
+    expect(keys[0]).toBe("smith2023");
+    expect(keys[1]).toBe("smith2023a");
+    expect(keys[26]).toBe("smith2023z");
+    expect(keys[27]).toBe("smith2023aa");
+    expect(keys[28]).toBe("smith2023ab");
+    expect(keys.every((k) => /^[a-z0-9]+$/.test(k))).toBe(true);
   });
 });

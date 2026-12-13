@@ -46,6 +46,9 @@ function respond(value: unknown, status = 200) {
 }
 
 beforeEach(() => {
+  vi.stubEnv("AI_PROVIDER", "");
+  vi.stubEnv("GEMINI_API_KEY", "");
+  vi.stubEnv("GOOGLE_API_KEY", "");
   vi.stubEnv("DEEPSEEK_API_KEY", "fixture-key-never-real");
   vi.stubEnv("DEEPSEEK_MODEL", "");
   vi.stubEnv("DEEPSEEK_BASE_URL", "");
@@ -85,6 +88,16 @@ describe("DeepSeek extraction contract", () => {
     respond(completion([{ ...reference, sourceIndex: 2 }, reference]));
     const result = await prepareAIReferences(`[1] ${raw}\n[2] ${raw}`);
     expect(result.refs.map((ref) => [ref.index, ref.raw])).toEqual([[1, raw], [2, raw]]);
+  });
+
+  it("keeps the printed number across AI supplementation while sending the distinct row ID to the model", async () => {
+    respond(completion([{ ...reference, sourceIndex: 2 }, reference]));
+    const result = await prepareAIReferences(`［９］ ${raw}\n[4] ${raw}`);
+    expect(result.refs.map((ref) => [ref.index, ref.printedNumber, ref.titleGuess])).toEqual([
+      [1, 9, reference.title], [2, 4, reference.title],
+    ]);
+    const body = JSON.parse(vi.mocked(fetch).mock.calls[0][1]?.body as string);
+    expect(JSON.parse(body.messages[1].content).references.map((ref: { sourceIndex: number }) => ref.sourceIndex)).toEqual([1, 2]);
   });
 
   it("preserves wrapped numbered references without letting the model rewrite them", async () => {
@@ -167,7 +180,7 @@ describe("DeepSeek extraction contract", () => {
   });
 
   it("drops a year copied only from a DOI", async () => {
-    const doiOnly = "Smith, J. A difficult citation format. DOI: 10.1234/2020.example";
+    const doiOnly = "Smith, J. | A difficult citation format | DOI: 10.1234/2020.example";
     respond(completion([{ sourceIndex: 1, raw: doiOnly, year: 2020 }]));
     const result = await prepareAIReferences(doiOnly);
     expect(result.rejected).toBe(1);
@@ -201,7 +214,7 @@ describe("DeepSeek extraction contract", () => {
     const body = JSON.parse(vi.mocked(fetch).mock.calls[0][1]?.body as string);
     expect(JSON.parse(body.messages[1].content).references).toEqual([{ sourceIndex: 2, raw }]);
     expect(result).toMatchObject({ sent: 1, supplemented: 1, rejected: 0 });
-    expect(result.refs[0]).toEqual(parseReference(second, 1));
+    expect(result.refs[0]).toEqual(parseReference(second, 1, 1));
     expect(result.refs[1]).toMatchObject({ titleGuess: "A difficult citation format", aiFields: ["title", "authors"] });
   });
 

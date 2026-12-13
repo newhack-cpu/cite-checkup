@@ -20,3 +20,6 @@ export const IconSpark = (p: SVGProps<SVGSVGElement>) => <Icon {...p}><path d="M
 export const IconStop = (p: SVGProps<SVGSVGElement>) => <Icon {...p}><rect x="6.5" y="6.5" width="11" height="11" rx="2" /></Icon>;
 export const IconList = (p: SVGProps<SVGSVGElement>) => <Icon {...p}><path d="M9.5 6.5h10M9.5 12h10M9.5 17.5h10" /><path d="M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01" strokeWidth={2.6} /></Icon>;
 export const IconShield = (p: SVGProps<SVGSVGElement>) => <Icon {...p}><path d="M12 3.5l7 2.6v5.3c0 4.3-2.9 7.6-7 9.1-4.1-1.5-7-4.8-7-9.1V6.1z" /><path d="M9 12l2.2 2.2L15.5 10" /></Icon>;
+export const IconBook = (p: SVGProps<SVGSVGElement>) => <Icon {...p}><path d="M4.5 5.5A2.5 2.5 0 0 1 7 3h12.5v17H7a2.5 2.5 0 0 0-2.5 2.5z" /><path d="M4.5 18.5A2.5 2.5 0 0 1 7 16h12.5" /><path d="M9 7.5h6M9 11h4.5" /></Icon>;
+export const IconHistory = (p: SVGProps<SVGSVGElement>) => <Icon {...p}><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6.05L3.5 8.5" /><path d="M3.5 4.5v4h4" /><path d="M12 7.5v4.8l3.2 1.9" /></Icon>;
+export const IconChart = (p: SVGProps<SVGSVGElement>) => <Icon {...p}><path d="M4 19.5h16" /><path d="M7.5 16v-5M12 16V7.5M16.5 16v-8.5" /></Icon>;

@@ -91,4 +91,101 @@ describe("MCP over Streamable HTTP", () => {
     }
     expect(last).toBe(429);
   });
+
+  it("answers stateless browser JSON-RPC tools/list requests directly", async () => {
+    const route = await import("./route");
+    const response = await route.POST(new Request("http://localhost/api/mcp", {
+      method: "POST",
+      headers: { "x-forwarded-for": `direct-list-${++identity}`, accept: "application/json, text/event-stream", "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    }));
+    expect(response.status).toBe(200);
+    const body = await response.json() as { result?: { tools?: { name: string }[] } };
+    expect(body.result?.tools?.map((t) => t.name).sort()).toEqual(["check_claim", "verify_references"]);
+  });
+
+  it("rejects JSON-RPC batch arrays with 400 and rejects non-numeric Content-Length", async () => {
+    const route = await import("./route");
+    const batch = await route.POST(new Request("http://localhost/api/mcp", {
+      method: "POST",
+      headers: { "x-forwarded-for": `batch-${++identity}`, accept: "application/json, text/event-stream", "content-type": "application/json" },
+      body: JSON.stringify([{ jsonrpc: "2.0", id: 1, method: "ping" }, { jsonrpc: "2.0", id: 2, method: "ping" }]),
+    }));
+    expect(batch.status).toBe(400);
+
+    const nonNumeric = await route.POST(new Request("http://localhost/api/mcp", {
+      method: "POST",
+      headers: { "x-forwarded-for": `nan-${++identity}`, "content-length": "notanumber" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+    }));
+    expect(nonNumeric.status).toBe(400);
+  });
+
+  it("stream-bounds chunked bodies above 512 KiB and cancels the stream before buffering", async () => {
+    const route = await import("./route");
+    let cancelled = false;
+    let chunks = 0;
+    const input = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (chunks++ < 12) controller.enqueue(new Uint8Array(64 * 1024).fill(32));
+        else controller.close();
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const req = new Request("http://localhost/api/mcp", {
+      method: "POST",
+      headers: { "x-forwarded-for": `chunked-${++identity}` },
+      body: input,
+      duplex: "half",
+    } as RequestInit);
+    const res = await route.POST(req);
+    expect(res.status).toBe(413);
+    expect(cancelled).toBe(true);
+    expect(chunks).toBeLessThanOrEqual(10);
+  });
+
+  it("propagates HTTP request abort to in-flight tool execution and enforces verify_references concurrency cap", async () => {
+    const route = await import("./route");
+    const resolvers: (() => void)[] = [];
+    const signals: (AbortSignal | undefined)[] = [];
+    calls.verify.mockImplementation(async (_refs: unknown[], _onResult: (r: RefResult) => void, opts?: { signal?: AbortSignal }) => {
+      signals.push(opts?.signal);
+      await new Promise<void>((resolve, reject) => {
+        resolvers.push(resolve);
+        opts?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+      });
+    });
+    const postVerify = (ip: string, signal?: AbortSignal) => route.POST(new Request("http://localhost/api/mcp", {
+      method: "POST",
+      headers: { "x-forwarded-for": ip, accept: "application/json, text/event-stream", "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "verify_references", arguments: { references: citation } } }),
+      signal,
+    }));
+
+    // 3 concurrent calls fill the process-wide concurrency cap (max 3)
+    const c1 = new AbortController();
+    const p1 = postVerify(`conc-1-${++identity}`, c1.signal);
+    const p2 = postVerify(`conc-2-${++identity}`);
+    const p3 = postVerify(`conc-3-${++identity}`);
+    await vi.waitFor(() => expect(resolvers).toHaveLength(3));
+
+    // 4th concurrent call is rejected cleanly by verify_references concurrency cap
+    const fourth = await postVerify(`conc-4-${++identity}`);
+    expect(fourth.status).toBe(200);
+    const fourthBody = await fourth.json() as { result?: { isError?: boolean; content?: { text: string }[] } };
+    expect(fourthBody.result?.isError).toBe(true);
+    expect(fourthBody.result?.content?.[0]?.text).toContain("上限");
+
+    // Aborting HTTP request 1 aborts the in-flight verifyAll signal immediately
+    c1.abort();
+    const res1 = await p1;
+    expect(res1.status).toBe(499);
+    expect(signals[0]?.aborted).toBe(true);
+
+    // Release remaining in-flight mocks
+    resolvers.forEach((r) => r());
+    await Promise.all([p2, p3]);
+  });
 });

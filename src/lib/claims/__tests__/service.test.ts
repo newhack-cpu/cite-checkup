@@ -3,6 +3,9 @@ import { checkClaim, getClaimStatus } from "../index";
 import { withDeadline } from "../io";
 
 beforeEach(() => {
+  vi.stubEnv("AI_PROVIDER", "");
+  vi.stubEnv("GEMINI_API_KEY", "");
+  vi.stubEnv("GOOGLE_API_KEY", "");
   vi.stubEnv("DEEPSEEK_API_KEY", "test-only-secret");
   vi.stubEnv("DEEPSEEK_BASE_URL", "https://api.deepseek.com");
   vi.stubEnv("DEEPSEEK_MODEL", "deepseek-flash");
@@ -197,5 +200,64 @@ describe("retrieval augmented claim checking", () => {
     const outcome = withDeadline(() => new Promise(() => {}), undefined, 100).catch((error) => error);
     await vi.advanceTimersByTimeAsync(101);
     expect(await outcome).toMatchObject({ code: "TIMEOUT" });
+  });
+});
+
+describe("required review of initial partial support", () => {
+  const evidenceText = "The observed group completed the task in 12 minutes.";
+  const input = { claim: "The observed group completed the task in 20 minutes.", evidenceText };
+  const citations = [{ sourceId: "source-1", chunkId: "source-1-c1", quote: evidenceText }];
+  const initial = { verdict: "partially_supported", explanation: "初判给了部分支持。", citations };
+
+  it("checks a corrected numeric contradiction with the existing scope review", async () => {
+    const fetcher = vi.fn().mockImplementationOnce(() => Promise.resolve(reply(initial)))
+      .mockImplementationOnce((_url, options) => {
+        const body = JSON.parse(options.body);
+        expect(body.tool_choice.function.name).toBe("review_partial");
+        const data = JSON.parse(body.messages[1].content);
+        expect(data.claim).toBe(input.claim);
+        expect(data.retrievedEvidence[0].text).toBe(evidenceText);
+        expect(Object.keys(data)).toEqual(["claim", "source", "retrievedEvidence"]);
+        return Promise.resolve(reply({ parts: [{ claimText: input.claim, sameConditions: true, verdict: "contradicted", reason: "同一组参加同一任务，用时为12分钟。", citations }] }, "tool_calls", "review_partial"));
+      }).mockImplementationOnce((_url, options) => {
+        expect(JSON.parse(options.body).tool_choice.function.name).toBe("check_scope");
+        return Promise.resolve(reply({ qualifiers: [{ qualifier: "the observed group", inQuote: true }] }, "tool_calls", "check_scope"));
+      });
+    vi.stubGlobal("fetch", fetcher);
+    expect(await checkClaim(input)).toMatchObject({ status: "complete", verdict: "contradicted", citations: [{ quote: evidenceText }], warnings: expect.arrayContaining(["初判为“部分支持”，已触发逐项复核。"]) });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ["http failure", () => new Response("private upstream message", { status: 500 }), "MODEL_UNAVAILABLE"],
+    ["wrong review tool", () => reply({ parts: [] }), "INVALID_MODEL_RESPONSE"],
+    ["forged quote", () => reply({ parts: [{ claimText: input.claim, sameConditions: false, verdict: "insufficient_evidence", reason: "不适用。", citations: [{ ...citations[0], quote: "Not in the source" }] }] }, "tool_calls", "review_partial"), "INVALID_MODEL_RESPONSE"],
+  ] as const)("never exposes initial partial support or invents a fallback judgment on %s", async (_scenario, review, errorCode) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(reply(initial)).mockImplementationOnce(review));
+    const result = await checkClaim(input);
+    expect(result).toMatchObject({ status: "incomplete", verdict: null, citations: [], errorCode });
+    expect(result.warnings).toContain("初判为“部分支持”，已触发逐项复核。");
+    expect(result.explanation).not.toMatch(/初判给了|private upstream message/);
+  });
+
+  it("cancels an in-flight review when the caller disconnects", async () => {
+    const controller = new AbortController();
+    const fetcher = vi.fn().mockResolvedValueOnce(reply(initial)).mockImplementationOnce(() => {
+      controller.abort();
+      return new Promise(() => {});
+    });
+    vi.stubGlobal("fetch", fetcher);
+    await expect(checkClaim(input, { signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports a bounded review timeout even if the upstream ignores cancellation", async () => {
+    vi.useFakeTimers();
+    const fetcher = vi.fn().mockResolvedValueOnce(reply(initial)).mockImplementationOnce(() => new Promise(() => {}));
+    vi.stubGlobal("fetch", fetcher);
+    const pending = checkClaim(input);
+    await vi.advanceTimersByTimeAsync(25_001);
+    await expect(pending).resolves.toMatchObject({ status: "incomplete", verdict: null, errorCode: "TIMEOUT", citations: [] });
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 });

@@ -10,12 +10,21 @@ export interface ReferenceSection {
   end: number;
 }
 
+export interface ImportDocumentOptions {
+  /** 覆盖默认单文件体积上限（字节），例如服务端抓取 arXiv PDF 时放宽到 8 MiB */
+  maxFileBytes?: number;
+  /** 超出该字符数时截断而非抛 TEXT_TOO_LONG；默认不截断，保留用户上传硬限制 */
+  truncateAtChars?: number;
+}
+
 export interface ImportedDocument {
   text: string;
   references: ReferenceSection | null;
   warnings: string[];
   /** 读者看不见、但会被 AI 读到的隐藏文字；已从 text 中去掉。没有发现时为 null */
   hidden: HiddenTextReport | null;
+  /** 当启用 truncateAtChars 且文档超出该长度时为 true */
+  truncated?: boolean;
   metadata: {
     filename: string;
     format: DocumentFormat;

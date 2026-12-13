@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseReference } from "../extract";
 import { formatApa, formatGbt } from "../format";
-import { fieldChecks, scoreCandidate, venueSimilarity } from "../match";
+import { cleanCitedVenue, fieldChecks, scoreCandidate, venueSimilarity } from "../match";
 import { normalizeText, stripRetractionPrefix, tokenize } from "../normalize";
 import type { WorkRecord } from "../types";
 
@@ -100,6 +100,90 @@ describe("scoreCandidate", () => {
     expect(fieldChecks(r, lstm, s).find((f) => f.field === "venue")?.status).toBe("mismatch");
   });
 
+  it("猫论文 [72] 完整解析作者、题名与期刊且不再误报期刊名不符，写错期刊或编造合著者仍能检出", () => {
+    const hidingBox: WorkRecord = {
+      source: "crossref",
+      doi: "10.1371/journal.pone.0223492",
+      title: "The effect of a hiding box on stress levels and body weight in Dutch shelter cats; a randomized controlled trial",
+      authors: [
+        { family: "van der Leij", given: "W. J. R." },
+        { family: "Selman", given: "L. D. A. M." },
+        { family: "Vernooij", given: "J. C. M." },
+        { family: "Vinke", given: "C. M." },
+      ],
+      year: 2019,
+      venue: "PLOS ONE",
+      venueShort: "PLoS ONE",
+      volume: "14",
+      issue: "10",
+      pages: "e0223492",
+      type: "journal-article",
+    };
+    const raw =
+      "van der Leij WJR, Selman LDAM, Vernooij JCM, Vinke CM. The effect of a hiding box on stress levels and body weight in Dutch shelter cats; a randomized controlled trial. PLoS One. 2019;14(10):e0223492. https://doi.org/10.1371/journal.pone.0223492 PMID: 31609987";
+    const r = ref(raw);
+    const s = scoreCandidate(r, hidingBox);
+    expect(s.same).toBe(true);
+    expect(s.authorListMismatch).toBe(false);
+    expect(fieldChecks(r, hidingBox, s).every((f) => f.status === "match")).toBe(true);
+
+    const wrongVenue = ref(raw.replace("PLoS One.", "Neural Networks."));
+    expect(fieldChecks(wrongVenue, hidingBox, scoreCandidate(wrongVenue, hidingBox)).find((f) => f.field === "venue")?.status).toBe("mismatch");
+
+    const fakeCoauthor = ref(raw.replace("Vernooij JCM", "Smith J"));
+    expect(scoreCandidate(fakeCoauthor, hidingBox).authorListMismatch).toBe(true);
+  });
+
+  it("题名含问号、引号或分号导致 venueGuess 拼入后半题名时剥离题名前缀，真正错刊仍判不符", () => {
+    const questionRec: WorkRecord = {
+      source: "crossref",
+      doi: "10.1016/j.applanim.2018.04.012",
+      title: "Can you handle it? Validating negative responses to restraint in cats",
+      authors: [{ family: "Moody", given: "Carly M." }, { family: "Niel", given: "Lee" }],
+      year: 2018,
+      venue: "Applied Animal Behaviour Science",
+      volume: "204",
+      pages: "94-100",
+    };
+    const okRef = ref(
+      "Moody CM, Niel L. Can you handle it? Validating negative responses to restraint in cats. Appl. Anim. Behav. Sci. 2018;204:94–100. https://doi.org/10.1016/j.applanim.2018.04.012",
+    );
+    const okScore = scoreCandidate(okRef, questionRec);
+    expect(okScore.venueCitedText).toBe("Appl. Anim. Behav. Sci");
+    expect(fieldChecks(okRef, questionRec, okScore).find((f) => f.field === "venue")).toMatchObject({
+      status: "match",
+      cited: "Appl. Anim. Behav. Sci",
+    });
+
+    const wrongRef = ref(
+      "Moody CM, Niel L. Can you handle it? Validating negative responses to restraint in cats. Neural Networks. 2018;204:94–100. https://doi.org/10.1016/j.applanim.2018.04.012",
+    );
+    const wrongScore = scoreCandidate(wrongRef, questionRec);
+    expect(fieldChecks(wrongRef, questionRec, wrongScore).find((f) => f.field === "venue")).toMatchObject({
+      status: "mismatch",
+      cited: "Neural Networks",
+    });
+
+    const quotedRec: WorkRecord = {
+      source: "crossref",
+      doi: "10.3390/ani12212897",
+      title: "Beyond “Doing Better”: Ordinal Rating Scales to Monitor Behavioural Indicators of Well-Being in Cats",
+      authors: [{ family: "Ellis", given: "Jacklyn J." }],
+      year: 2022,
+      venue: "Animals",
+      volume: "12",
+      pages: "2897",
+    };
+    const quotedRef = ref(
+      "Ellis JJ. Beyond “Doing Better”: ordinal rating scales to monitor behavioural indicators of well-being in cats. Animals (Basel). 2022;12(21):2897. https://doi.org/10.3390/ani12212897",
+    );
+    expect(fieldChecks(quotedRef, quotedRec, scoreCandidate(quotedRef, quotedRec)).find((f) => f.field === "venue")?.status).toBe("match");
+
+    // 正常错刊不会被误清洗
+    expect(cleanCitedVenue("Neural Networks", "Long Short-Term Memory")).toBe("Neural Networks");
+    expect(cleanCitedVenue("J. Neural Netw", "Long Short-Term Memory")).toBe("J. Neural Netw");
+  });
+
   it("期刊缩写不算写错", () => {
     expect(venueSimilarity("Sci. Rep.", "Scientific Reports")).toBe(1);
     expect(venueSimilarity("J. Am. Stat. Assoc.", "Journal of the American Statistical Association")).toBe(1);
@@ -131,5 +215,18 @@ describe("format", () => {
     expect(formatApa(walters)).toBe(
       "Walters, W. H., & Wilder, E. I. (2023). Fabrication and errors in the bibliographic citations generated by ChatGPT. Scientific Reports, 13(1), 14045. https://doi.org/10.1038/s41598-023-41032-5",
     );
+  });
+  it("handles missing fields, question-mark titles, issue-only APA, and proper GB/T type codes cleanly", () => {
+    expect(formatGbt({ source: "crossref", title: "Deep Learning", authors: [{ family: "Goodfellow", given: "Ian" }], venue: "MIT Press", type: "book" }))
+      .toBe("GOODFELLOW I. Deep Learning[M]. MIT Press.");
+    expect(formatGbt({ source: "crossref", title: "Nature Paper", authors: [{ family: "Smith", given: "John" }], venue: "Nature", volume: "10", pages: "1-5", type: "journal-article" }))
+      .toBe("SMITH J. Nature Paper[J]. Nature, 10: 1-5.");
+    expect(formatGbt({ source: "datacite", title: "Dataset X", authors: [], doi: "10.5281/zenodo.1", type: "dataset" }))
+      .toBe("Dataset X[DS]. DOI: 10.5281/zenodo.1.");
+    expect(formatGbt({ source: "datacite", title: "Tool Y", authors: [], type: "software" })).toBe("Tool Y[CP].");
+    expect(formatGbt({ source: "crossref", title: "Chapter Z", authors: [], type: "book-chapter" })).toBe("Chapter Z[M].");
+    expect(formatGbt({ source: "crossref", title: "Tech Report", authors: [], type: "report" })).toBe("Tech Report[R].");
+    expect(formatApa({ source: "crossref", title: "What Do We Need?", authors: [{ family: "Smith", given: "John" }], year: 2022, venue: "Journal X", issue: "1", pages: "10-20" }))
+      .toBe("Smith, J. (2022). What Do We Need? Journal X, (1), 10–20.");
   });
 });

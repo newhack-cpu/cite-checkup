@@ -5,7 +5,7 @@ import { parseReference } from "../../verify/extract";
 import type { CheckStep } from "../../verify/types";
 
 // 中文期刊检索请求页面前会做 DNS 解析，确认是公网地址；测试不联网，一律解析到文档用的公网地址
-vi.mock("node:dns/promises", () => ({ lookup: vi.fn(async () => [{ address: "203.0.113.10", family: 4 }]) }));
+vi.mock("node:dns/promises", () => ({ lookup: vi.fn(async () => [{ address: "93.184.216.34", family: 4 }]) }));
 
 const BOOK ="Goodfellow, I., Bengio, Y., & Courville, A. (2016). Deep learning. MIT Press.";
 const bookRecord = {
@@ -85,6 +85,9 @@ beforeAll(async () => { await agent(); }, IMPORT_TIMEOUT);
 
 beforeEach(() => {
   vi.resetModules();
+  vi.stubEnv("AI_PROVIDER", "");
+  vi.stubEnv("GEMINI_API_KEY", "");
+  vi.stubEnv("GOOGLE_API_KEY", "");
   vi.stubEnv("DEEPSEEK_API_KEY", "fixture-key-never-real");
   vi.stubEnv("DEEPSEEK_MODEL", "");
   vi.stubEnv("DEEPSEEK_BASE_URL", "");
@@ -397,5 +400,73 @@ describe("Chinese journal search (DeepSeek Search over CNKI, Wanfang and CQVIP)"
     expect(parseToolCall("search_cn_journals", JSON.stringify({ title: " 城市绿地降温效应 ", reason: "查中文期刊" })))
       .toEqual({ name: "search_cn_journals", title: "城市绿地降温效应", reason: "查中文期刊" });
     expect(() => parseToolCall("search_cn_journals", JSON.stringify({ title: "城市绿地", site: "cnki.net", reason: "r" }))).toThrow(/不允许的参数/);
+  });
+
+  it("omits search_cn_journals and accepts immediate finish on Gemini failover when CN search is unconfigured", async () => {
+    vi.stubEnv("AI_PROVIDER", "gemini");
+    vi.stubEnv("GEMINI_API_KEY", "fixture-gemini-key");
+    vi.stubEnv("DEEPSEEK_API_KEY", "");
+    const geminiBodies: unknown[] = [];
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      const url = new URL(input);
+      if (url.hostname === "generativelanguage.googleapis.com") {
+        geminiBodies.push(JSON.parse(String(init?.body)));
+        return Response.json({
+          choices: [{
+            index: 0,
+            finish_reason: "stop",
+            message: {
+              role: "assistant",
+              content: null,
+              tool_calls: [{ type: "function", function: { name: "finish", arguments: JSON.stringify({ note: "当前未配置中文期刊检索，结束" }) } }],
+            },
+          }],
+          usage: { total_tokens: 120 },
+        });
+      }
+      if (url.hostname === "api.crossref.org") return Response.json({ message: { items: [] } });
+      throw new Error(`Unexpected request: ${url.hostname}${url.pathname}`);
+    });
+    const result = await (await agent()).runAgent(CN, 1);
+    expect(result.agent).toMatchObject({ rounds: 1, toolCalls: 0, outcome: "unchanged" });
+    const req = geminiBodies[0] as { tools: { function: { name: string } }[]; messages: { content: string }[] };
+    expect(req.tools.map((t) => t.function.name)).not.toContain("search_cn_journals");
+    expect(req.messages[0].content).not.toContain("call search_cn_journals");
+  });
+
+  it("generates unique synthetic tool_call_id across multi-round Gemini turns and accepts SICI/encoded DOIs", () => {
+    const rawTurn = {
+      choices: [{
+        index: 0,
+        finish_reason: "stop",
+        message: {
+          role: "assistant",
+          content: null,
+          tool_calls: [{ type: "function", function: { name: "search_crossref", arguments: JSON.stringify({ query: "test", reason: "r" }) } }],
+        },
+      }],
+    };
+    const r1 = parseAssistantTurn(rawTurn, { allowCompatToolCall: true, provider: "Gemini", round: 1 });
+    const r2 = parseAssistantTurn(rawTurn, { allowCompatToolCall: true, provider: "Gemini", round: 2 });
+    expect(r1.calls[0].id).toBe("call_r1_1");
+    expect(r2.calls[0].id).toBe("call_r2_1");
+    expect(r1.calls[0].id).not.toBe(r2.calls[0].id);
+
+    expect(parseToolCall("lookup_doi", JSON.stringify({
+      doi: "https://doi.org/10.1002/(SICI)1097-0266(199708)18:7<509::AID-SMJ882>3.0.CO;2-Z",
+      reason: "查 SICI DOI",
+    }))).toEqual({
+      name: "lookup_doi",
+      doi: "10.1002/(sici)1097-0266(199708)18:7<509::aid-smj882>3.0.co;2-z",
+      reason: "查 SICI DOI",
+    });
+    expect(parseToolCall("lookup_doi", JSON.stringify({
+      doi: "https://doi.org/10.1002%2Fasi.23561",
+      reason: "查编码 DOI",
+    }))).toEqual({
+      name: "lookup_doi",
+      doi: "10.1002/asi.23561",
+      reason: "查编码 DOI",
+    });
   });
 });

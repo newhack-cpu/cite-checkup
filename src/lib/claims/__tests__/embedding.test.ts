@@ -127,6 +127,58 @@ describe("embedding helpers", () => {
     expect(actual.embeddingAvailable()).toBe(false);
     expect(await actual.rankByEmbedding("任意论断", chunks, 3, new AbortController().signal)).toBeNull();
   });
+
+  it("snapshots cached vectors before awaiting the model so concurrent FIFO eviction never yields undefined", async () => {
+    const { embedWithCache } = await vi.importActual<typeof import("../embedding")>("../embedding");
+    const sharedCache = new Map<string, Float32Array>();
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => { releaseA = resolve; });
+
+    const model = vi.fn(async (batch: string[]) => {
+      if (batch.includes("reqA-miss")) await gateA;
+      const data = new Float32Array(batch.length * 2);
+      batch.forEach((text, i) => {
+        data[i * 2] = text.length;
+        data[i * 2 + 1] = i + 1;
+      });
+      return { data, dims: [batch.length, 2] };
+    });
+
+    const signal = new AbortController().signal;
+    // Warm the cache with "shared-hit"
+    const warm = await embedWithCache(model, ["shared-hit"], signal, sharedCache, 3);
+    expect(warm[0]).toBeInstanceOf(Float32Array);
+
+    // Request A hits "shared-hit" in cache, then awaits "reqA-miss"
+    const reqA = embedWithCache(model, ["shared-hit", "reqA-miss"], signal, sharedCache, 3);
+    // While A is awaiting, Request B inserts 4 new keys and evicts "shared-hit" via FIFO (cacheLimit = 3)
+    const reqB = await embedWithCache(model, ["b1", "b2", "b3", "b4"], signal, sharedCache, 3);
+    expect(reqB).toHaveLength(4);
+    expect(sharedCache.size).toBe(3);
+
+    releaseA();
+    const resA = await reqA;
+    expect(resA).toHaveLength(2);
+    expect(resA[0]).toBeInstanceOf(Float32Array);
+    expect(resA[0].length).toBe(2);
+    expect(resA[1]).toBeInstanceOf(Float32Array);
+    expect(resA[1].length).toBe(2);
+  });
+
+  it("sanitizes embedding load errors so internal server filesystem paths never leak publicly", async () => {
+    const { sanitizeEmbeddingError } = await vi.importActual<typeof import("../embedding")>("../embedding");
+    const pathErrors = [
+      Object.assign(new Error("ENOENT: no such file or directory, open '/app/models/multilingual-e5-small/onnx/model_quantized.onnx'"), { code: "ENOENT" }),
+      Object.assign(new Error("Cannot find module '/app/node_modules/onnxruntime-node/bin/napi-v3/linux/x64/onnxruntime_binding.node'"), { code: "ERR_MODULE_NOT_FOUND" }),
+      new Error("dlopen failed for C:\\Users\\Darks\\projects\\cite-checkup\\node_modules\\onnxruntime.dll"),
+      new Error("Unexpected internal failure at /var/task/secret/path"),
+    ];
+    for (const err of pathErrors) {
+      const sanitized = sanitizeEmbeddingError(err);
+      expect(sanitized).not.toMatch(/\/app\/|\/var\/|C:\\|node_modules|model_quantized|onnxruntime_binding/i);
+      expect(sanitized.length).toBeGreaterThan(5);
+    }
+  });
 });
 
 describe("cancellation while vector recall is still running", () => {

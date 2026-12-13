@@ -43,6 +43,32 @@ export function embeddingStatus(): { model: string; state: "off" | "missing" | "
   return { model: EMBEDDING_MODEL, state, ...(loadMs === undefined ? {} : { loadMs }), ...(state === "failed" && loadError ? { error: loadError } : {}) };
 }
 
+const SAFE_ERROR_NAME = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
+
+/**
+ * 将向量模型加载异常归类为可公开的安全诊断文本，绝不向 GET /api/claims 暴露服务器内部路径或原始异常消息。
+ */
+export function sanitizeEmbeddingError(error: unknown): string {
+  const err = error as { name?: unknown; code?: unknown; message?: unknown } | null | undefined;
+  const code = typeof err?.code === "string" ? err.code : "";
+  const message = typeof err?.message === "string" ? err.message : String(error ?? "");
+  const rawName = typeof err?.name === "string" && SAFE_ERROR_NAME.test(err.name) ? err.name : "Error";
+
+  if (code === "ENOENT" || /\bENOENT\b|no such file or directory/i.test(message)) {
+    return "ENOENT: 本地向量模型文件缺失或不可读";
+  }
+  if (code === "EACCES" || code === "EPERM" || /\b(?:EACCES|EPERM)\b|permission denied/i.test(message)) {
+    return "EACCES: 本地向量模型文件无读取权限";
+  }
+  if (code === "ERR_MODULE_NOT_FOUND" || code === "MODULE_NOT_FOUND" || /cannot find (?:module|package)/i.test(message)) {
+    return "MODULE_NOT_FOUND: 向量运行时依赖缺失";
+  }
+  if (code === "ERR_DLOPEN_FAILED" || /onnx|dlopen|shared object|libonnx|glibcxx/i.test(message)) {
+    return "RUNTIME_ERROR: ONNX 向量运行时初始化失败";
+  }
+  return `${rawName}: 本地向量模型加载失败`;
+}
+
 /** 进程内只加载一次；加载失败记一次日志，之后不再重试 */
 function extractor(): Promise<Extractor | null> {
   loading ??= (async () => {
@@ -62,9 +88,9 @@ function extractor(): Promise<Extractor | null> {
       return model;
     } catch (error) {
       loadState = "failed";
-      // 只留错误类型和开头一段，便于定位缺了哪个依赖；不带调用栈
-      loadError = `${(error as Error).name}: ${String((error as Error).message).replace(/\s+/g, " ").slice(0, 240)}`;
-      console.warn("[embedding] 向量模型加载失败，论断检索退回词面检索：", loadError);
+      loadError = sanitizeEmbeddingError(error);
+      const internalDetail = `${(error as Error)?.name ?? "Error"}: ${String((error as Error)?.message ?? error).replace(/\s+/g, " ").slice(0, 240)}`;
+      console.warn("[embedding] 向量模型加载失败，论断检索退回词面检索：", internalDetail);
       return null;
     }
   })();
@@ -73,24 +99,47 @@ function extractor(): Promise<Extractor | null> {
 
 const cache = new Map<string, Float32Array>();
 
-async function embed(model: Extractor, texts: string[], signal: AbortSignal): Promise<Float32Array[]> {
+export async function embedWithCache(
+  model: Extractor,
+  texts: string[],
+  signal: AbortSignal,
+  targetCache: Map<string, Float32Array> = cache,
+  cacheLimit = CACHE_LIMIT,
+): Promise<Float32Array[]> {
   const keys = texts.map((text) => createHash("sha1").update(text).digest("base64"));
-  const missing = [...new Set(keys.filter((key) => !cache.has(key)))];
-  const textOf = new Map(keys.map((key, i) => [key, texts[i]]));
+  const local = new Map<string, Float32Array>();
+  const missing: string[] = [];
+  const seenMissing = new Set<string>();
+  const textOf = new Map<string, string>();
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    if (local.has(key)) continue;
+    const hit = targetCache.get(key);
+    if (hit) {
+      local.set(key, hit);
+    } else if (!seenMissing.has(key)) {
+      seenMissing.add(key);
+      missing.push(key);
+      textOf.set(key, texts[i]);
+    }
+  }
   for (let i = 0; i < missing.length; i += BATCH) {
     signal.throwIfAborted();
     const batch = missing.slice(i, i + BATCH);
     const output = await model(batch.map((key) => textOf.get(key)!), { pooling: "mean", normalize: true });
     const width = output.dims[1];
-    batch.forEach((key, row) => cache.set(key, Float32Array.from(output.data.slice(row * width, (row + 1) * width))));
+    batch.forEach((key, row) => {
+      const vec = Float32Array.from(output.data.slice(row * width, (row + 1) * width));
+      local.set(key, vec);
+      targetCache.set(key, vec);
+    });
   }
-  const vectors = keys.map((key) => cache.get(key)!);
-  // 简单的容量上限：超出后从最早放入的开始丢
-  for (const key of cache.keys()) {
-    if (cache.size <= CACHE_LIMIT) break;
-    cache.delete(key);
+  // 简单的容量上限：超出后从最早放入的开始丢；本次请求已把所需向量保存在 local 中，不受并发淘汰影响
+  for (const key of targetCache.keys()) {
+    if (targetCache.size <= cacheLimit) break;
+    targetCache.delete(key);
   }
-  return vectors;
+  return keys.map((key) => local.get(key)!);
 }
 
 /** 片段切成不超过 WINDOW_CHARS 的小窗；英文为主的片段词元少，整段编码 */
@@ -121,7 +170,7 @@ export async function rankByEmbedding(claim: string, chunks: EvidenceChunk[], li
   if (!model) return null;
   signal.throwIfAborted();
   const windows = chunks.map((chunk) => embeddingWindows(chunk.text));
-  const [query, ...passages] = await embed(model, [`query: ${claim}`, ...windows.flat().map((text) => `passage: ${text}`)], signal);
+  const [query, ...passages] = await embedWithCache(model, [`query: ${claim}`, ...windows.flat().map((text) => `passage: ${text}`)], signal);
   let at = 0;
   return chunks.map((chunk, i) => {
     let best = -1;

@@ -70,7 +70,15 @@ function withMailto(params: URLSearchParams): URLSearchParams {
 }
 
 export function doiPath(doi: string): string {
-  return doi.split("/").map(encodeURIComponent).join("/");
+  return doi
+    .split("/")
+    .map((seg) =>
+      seg
+        .split(/(%[0-9a-fA-F]{2})/)
+        .map((part) => (/^%[0-9a-fA-F]{2}$/.test(part) ? part : encodeURIComponent(part)))
+        .join(""),
+    )
+    .join("/");
 }
 
 /**
@@ -122,9 +130,14 @@ export function mapRetraction(updates: CrossrefUpdate[] | undefined): Retraction
 export function mapCrossref(it: CrossrefItem): WorkRecord {
   const year = yearOf(it.issued);
   const title = decodeEntities(stripTags(it.title?.[0] ?? "")).replace(/\s+/g, " ").trim();
-  const prefix = title.match(/^(retracted(?: article)?|withdrawn)\s*[:：]/i)?.[1].toLowerCase();
+  const prefix = title
+    .match(/^(retracted(?:\s+article)?|retraction(?:\s+(?:note|notice))?|withdrawn|withdrawal(?:\s+(?:note|notice))?|expression of concern)\s*[:：]/i)?.[1]
+    .toLowerCase();
   const prefixRetraction: RetractionInfo | undefined = prefix
-    ? { status: prefix === "withdrawn" ? "withdrawn" : "retracted", source: "crossref-title" }
+    ? {
+        status: prefix.startsWith("withdraw") ? "withdrawn" : prefix.startsWith("expression") ? "concern" : "retracted",
+        source: "crossref-title",
+      }
     : undefined;
   const updateRetraction = mapRetraction(it["updated-by"]);
   const retraction = prefixRetraction && (!updateRetraction || RETRACTION_RANK[prefixRetraction.status] > RETRACTION_RANK[updateRetraction.status])
@@ -187,7 +200,7 @@ export async function crossrefSearch(
 ): Promise<{ records: (WorkRecord & { score?: number })[]; ms: number }> {
   const cleaned = query
     .replace(/https?:\/\/\S+/g, " ")
-    .replace(/\b(doi\s*[:：]?\s*)?10\.\d{4,9}\/\S+/gi, " ")
+    .replace(/\b(doi\s*[:：]?\s*)?10\.\d{4,9}(?:\/|%2f)\S+/gi, " ")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 400);

@@ -108,9 +108,12 @@ export function tokenCount(s: string): number {
   return new Set(tokenize(s)).size;
 }
 
-/** 撤稿论文在 Crossref 里的题名常带 "RETRACTED:" 前缀，比对前去掉 */
+/** 撤稿论文在 Crossref 里的题名常带 "RETRACTED:" / "Retraction:" 前缀，比对前去掉 */
 export function stripRetractionPrefix(title: string): string {
-  return title.replace(/^\s*(retracted( article)?|withdrawn|retraction)\s*[:：]\s*/i, "");
+  return title.replace(
+    /^\s*(?:retracted(?:\s+article)?|retraction(?:\s+(?:note|notice))?|withdrawn|withdrawal(?:\s+(?:note|notice))?|expression of concern)\s*[:：]\s*/i,
+    "",
+  );
 }
 
 /** 去掉所有空白，用于中文姓名这类不该被空格打断的匹配 */

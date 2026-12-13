@@ -13,23 +13,28 @@ describe("allowlisted academic abstract sources", () => {
   });
 
   it("uses only the exact DOI record and labels the Crossref result as an abstract", async () => {
-    const fetcher = vi.fn().mockResolvedValue(json({ status: "ok", message: { DOI: "10.1234/trial", title: ["A randomized trial"], abstract: "<jats:p>Exercise improved fatigue after twelve weeks.</jats:p>" } }));
+    const fetcher = vi.fn().mockResolvedValue(json({ status: "ok", message: { DOI: "10.1234/trial", title: ["A randomized trial"], abstract: "<jats:p>Exercise improved fatigue after twelve weeks.</jats:p>", author: [{ given: "Daniel P.", family: "Zitterbart" }, { name: "Tracking Group" }, {}, { family: "Later" }] } }));
     vi.stubGlobal("fetch", fetcher);
     const result = await fetchDoiEvidence("10.1234/trial");
     expect(result.source).toMatchObject({ doi: "10.1234/trial", kind: "crossref_abstract", scope: "abstract" });
     expect(result.text).toBe("Exercise improved fatigue after twelve weeks.");
+    expect(result.source.authors).toEqual(["Daniel P. Zitterbart", "Tracking Group"]);
     const [url, init] = fetcher.mock.calls[0];
     expect(new URL(url).hostname).toBe("api.crossref.org");
     expect(init.redirect).toBe("error");
   });
 
   it("falls back to OpenAlex only when a Crossref abstract is unavailable", async () => {
-    vi.stubGlobal("fetch", vi.fn()
+    const fetcher = vi.fn()
       .mockResolvedValueOnce(json({ message: { DOI: "10.1234/trial", title: ["Trial"] } }))
-      .mockResolvedValueOnce(json({ doi: "https://doi.org/10.1234/trial", title: "Trial", abstract_inverted_index: { No: [0], benefit: [1], observed: [2] } })));
+      .mockResolvedValueOnce(json({ doi: "https://doi.org/10.1234/trial", title: "Trial", abstract_inverted_index: { No: [0], benefit: [1], observed: [2] },
+        authorships: [{ author: { display_name: "Daniel P. Zitterbart" } }, { author: { display_name: "Barbara Wienecke" } }, { author: null }, { author: { display_name: "Later" } }] }));
+    vi.stubGlobal("fetch", fetcher);
     const result = await fetchDoiEvidence("10.1234/trial", undefined, { fullText: false });
     expect(result.source.kind).toBe("openalex_abstract");
     expect(result.text).toBe("No benefit observed");
+    expect(result.source.authors).toEqual(["Daniel P. Zitterbart", "Barbara Wienecke"]);
+    expect(new URL(fetcher.mock.calls[1][0]).searchParams.get("select")?.split(",")).toContain("authorships");
     expect(result.warnings.join(" ")).toMatch(/Crossref/);
   });
 

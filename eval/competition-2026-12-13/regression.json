@@ -1,0 +1,32 @@
+[
+  {
+    "id": "OA-01",
+    "doi": "10.1038/s41598-023-41032-5",
+    "claim": "在该研究样本中，GPT-3.5 生成的引文有 55% 为虚构，GPT-4 为 18%，且即便使用 GPT-4，其引用的书籍章节仍有七成是编造的。",
+    "expected": "supported"
+  },
+  {
+    "id": "SR-2",
+    "doi": "10.1038/s41598-025-26579-9",
+    "claim": "In the Brush DJ orthodontic trial, both the orthodontic patients and the outcome assessor were blinded to group allocation throughout the study.",
+    "expected": "contradicted"
+  },
+  {
+    "id": "SR-3",
+    "doi": "10.1038/s41598-025-26579-9",
+    "claim": "In the Brush DJ orthodontic trial, among female participants, the mean Plaque Index at 4 weeks was higher in the Brush DJ group than in the control group.",
+    "expected": "insufficient_evidence"
+  },
+  {
+    "id": "EL-2",
+    "doi": "10.7554/eLife.102800",
+    "claim": "In the inequality aversion learning study, among participants aged 50 years and older in Experiment 1, exposure to the Adv-Dis-I-Averse Teacher reduced rejection rates for 10:90 advantageous inequity offers compared with the Dis-I-Averse condition.",
+    "expected": "insufficient_evidence"
+  },
+  {
+    "id": "PJ-2",
+    "doi": "10.7717/peerj.20417",
+    "claim": "In the pull-tab food packaging study, the sample included both left-handed and right-handed university students so that handedness effects could be compared directly.",
+    "expected": "contradicted"
+  }
+]

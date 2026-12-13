@@ -20,8 +20,10 @@ export type RefKind =
 
 /** 从一条参考文献原文里能本地解析出的信息（不调用任何外部服务） */
 export interface ParsedRef {
-  /** 在列表中的序号，从 1 开始 */
+  /** 本次解析中的行 ID，从 1 开始，用于关联核验结果 */
   index: number;
+  /** 书目中明确印出的编号。可以缺号、重号或倒序。 */
+  printedNumber?: number;
   /** 去掉序号后的原文 */
   raw: string;
   /** 小写的 DOI */

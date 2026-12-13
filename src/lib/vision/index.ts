@@ -1,6 +1,6 @@
 // Server-side only. 拍照 / 截图识别参考文献：DeepSeek 视觉模型逐字转写图片中的条目。
 // 识别结果只是待用户对照原图核对的文字，之后仍由规则引擎核验；模型不判断文献真伪，图片里的文字一律当作数据。
-import { deepseekConfiguration } from "../ai";
+import { chatPayloadExtras, deepseekConfiguration } from "../ai";
 import { readBoundedJson, retryableTransport } from "../claims/io";
 import { UPLOAD_LIMIT_BYTES, UPLOAD_LIMIT_MIB } from "../deployment-limits";
 import { cleanToolArguments } from "../tool-args";
@@ -69,12 +69,17 @@ const TOOL = {
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 /** 校验模型返回：只接受一次 submit_references 调用，条目数、长度、字符都有上限 */
-export function parseTranscription(body: unknown): { entries: string[]; tokens?: number } {
+export function parseTranscription(
+  body: unknown,
+  options: { allowCompatToolCall?: boolean } = {},
+): { entries: string[]; tokens?: number } {
   const invalid = () => new VisionError("INVALID_RESPONSE", "识别结果格式不正确，请重试或换一张更清晰的图片", 502);
   if (!isRecord(body) || !Array.isArray(body.choices) || body.choices.length !== 1 || !isRecord(body.choices[0])) throw invalid();
   const choice = body.choices[0];
   const message = choice.message;
-  if (choice.finish_reason !== "tool_calls" || !isRecord(message) || !Array.isArray(message.tool_calls) || message.tool_calls.length !== 1) throw invalid();
+  const validFinish = choice.finish_reason === "tool_calls" ||
+    (Boolean(options.allowCompatToolCall) && choice.finish_reason === "stop");
+  if (!validFinish || !isRecord(message) || !Array.isArray(message.tool_calls) || message.tool_calls.length !== 1) throw invalid();
   const call = message.tool_calls[0];
   if (!isRecord(call) || call.type !== "function" || !isRecord(call.function) || call.function.name !== "submit_references" ||
       typeof call.function.arguments !== "string" || call.function.arguments.length > 200_000) throw invalid();
@@ -99,19 +104,19 @@ export function parseTranscription(body: unknown): { entries: string[]; tokens?:
 }
 
 export function getVisionStatus() {
-  const { apiKey, endpoint, model } = deepseekConfiguration();
-  return { available: Boolean(apiKey && endpoint), provider: "DeepSeek", model, limits: { images: VISION_LIMITS.images, totalBytes: VISION_LIMITS.totalBytes } };
+  const { apiKey, endpoint, model, provider } = deepseekConfiguration();
+  return { available: Boolean(apiKey && endpoint), provider, model, limits: { images: VISION_LIMITS.images, totalBytes: VISION_LIMITS.totalBytes } };
 }
 
 export async function transcribeReferences(images: { bytes: Uint8Array; format: ImageFormat }[], options: { signal?: AbortSignal } = {}): Promise<Transcription> {
   const config = deepseekConfiguration();
-  if (!config.apiKey || !config.endpoint) throw new VisionError("CONFIGURATION", "DeepSeek 尚未配置，暂时不能识别图片", 503);
+  if (!config.apiKey || !config.endpoint) throw new VisionError("CONFIGURATION", `${config.provider} 尚未配置，暂时不能识别图片`, 503);
   if (!images.length || images.length > VISION_LIMITS.images) throw new VisionError("INVALID_IMAGE", `每次可识别 1 至 ${VISION_LIMITS.images} 张图片`, 400);
   if (images.reduce((sum, image) => sum + image.bytes.byteLength, 0) > VISION_LIMITS.totalBytes) throw new VisionError("TOO_LARGE", `图片合计超过 ${UPLOAD_LIMIT_MIB} MiB，请压缩或分批上传`, 413);
   const deadline = AbortSignal.timeout(VISION_LIMITS.timeoutMs);
   const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
   const payload = {
-    model: config.model, stream: false, temperature: 0, thinking: { type: "disabled" }, max_tokens: 8_000,
+    model: config.model, stream: false, temperature: 0, ...chatPayloadExtras(config), max_tokens: 8_000,
     messages: [
       { role: "system", content: SYSTEM },
       {
@@ -136,13 +141,18 @@ export async function transcribeReferences(images: { bytes: Uint8Array; format: 
       } catch (error) {
         signal.throwIfAborted();
         if (attempt === 0 && retryableTransport(error)) continue;
-        throw new VisionError("MODEL_UNAVAILABLE", "DeepSeek 连接失败，图片没有识别，请稍后重试", 502);
+        throw new VisionError("MODEL_UNAVAILABLE", `${config.provider} 连接失败，图片没有识别，请稍后重试`, 502);
       }
     }
-    if (!response) throw new VisionError("MODEL_UNAVAILABLE", "DeepSeek 连接失败，图片没有识别，请稍后重试", 502);
+    if (!response) throw new VisionError("MODEL_UNAVAILABLE", `${config.provider} 连接失败，图片没有识别，请稍后重试`, 502);
     if (!response.ok) {
       void response.body?.cancel().catch(() => {});
-      throw new VisionError("MODEL_UNAVAILABLE", response.status === 429 ? "DeepSeek 请求过于频繁或额度不足，请稍后重试" : "DeepSeek 服务暂时不可用，图片没有识别", 502);
+      const message = response.status === 401 || response.status === 403
+        ? `${config.provider} 服务端鉴权失败，图片没有识别`
+        : response.status === 429
+          ? `${config.provider} 请求过于频繁或额度不足，请稍后重试`
+          : `${config.provider} 服务暂时不可用，图片没有识别`;
+      throw new VisionError("MODEL_UNAVAILABLE", message, 502);
     }
     let body: unknown;
     try {
@@ -151,7 +161,7 @@ export async function transcribeReferences(images: { bytes: Uint8Array; format: 
       signal.throwIfAborted();
       throw new VisionError("INVALID_RESPONSE", "识别结果格式不正确，请重试或换一张更清晰的图片", 502);
     }
-    const { entries, tokens } = parseTranscription(body);
+    const { entries, tokens } = parseTranscription(body, { allowCompatToolCall: !config.isDeepSeek });
     if (!entries.length) throw new VisionError("NO_REFERENCES", "图片中没有识别到参考文献条目，请换一张包含参考文献列表、文字清晰的图片");
     const unclear = entries.filter((entry) => entry.includes("[?]")).length;
     const warnings = [

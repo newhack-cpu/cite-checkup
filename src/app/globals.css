@@ -20,8 +20,8 @@
   --color-iris: #6b4f8a;
 
   --font-sans: "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "Source Han Sans SC", system-ui, sans-serif;
-  --font-serif: "Noto Serif SC Variable", "Songti SC", "STSong", "SimSun", serif;
-  --font-kai: "LXGW WenKai", "Kaiti SC", "STKaiti", "KaiTi", serif;
+  --font-serif: "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "SimSun", Georgia, serif;
+  --font-kai: "Kaiti SC", "STKaiti", "KaiTi", "FangSong", serif;
   --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", monospace;
 
   /* 指数缓出做主节奏，弹簧做滑块，进出场用四次缓入缓出 */
@@ -129,21 +129,19 @@ body {
     0 18px 40px -26px rgb(40 28 14 / 0.28);
 }
 
-/* ---------- 入场：依次浮现，带一点景深模糊；--d 是各自的延迟 ---------- */
+/* ---------- 入场：纯 GPU 合成层位移与透明度过渡（去掉 CPU 高开销的 blur 滤镜，显著降低移动端 TBT） ---------- */
 .reveal {
-  animation: reveal-up 0.6s var(--ease-expo) both;
-  animation-delay: calc(var(--intro-offset) + var(--d, 0ms) * 0.6);
+  animation: reveal-up 0.45s var(--ease-expo) both;
+  animation-delay: calc(var(--intro-offset) + var(--d, 0ms) * 0.5);
 }
 @keyframes reveal-up {
   from {
     opacity: 0;
-    transform: translateY(18px);
-    filter: blur(6px);
+    transform: translateY(10px);
   }
   to {
     opacity: 1;
     transform: none;
-    filter: none;
   }
 }
 /* 切换任务时新面板淡入（首次加载由各块自己的入场负责，避免叠两层动画）。
@@ -247,6 +245,7 @@ body {
 }
 .collapsible > * {
   min-height: 0;
+  min-width: 0;
   overflow: hidden;
 }
 
@@ -510,5 +509,26 @@ html[data-intro="play"] .intro.intro-skip {
     transition-duration: 0.01ms !important;
     transition-delay: 0s !important;
     scroll-behavior: auto !important;
+  }
+}
+
+@media print {
+  body {
+    background: #fff !important;
+  }
+  .app-header,
+  .sticky {
+    position: static !important;
+  }
+  .collapsible[data-open="false"] {
+    display: none !important;
+  }
+  .card {
+    box-shadow: none !important;
+    break-inside: avoid;
+  }
+  .tour,
+  .tour-invite {
+    display: none !important;
   }
 }

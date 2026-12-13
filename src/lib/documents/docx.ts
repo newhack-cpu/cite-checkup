@@ -139,7 +139,7 @@ function bodyText(xml: string, stylesXml?: string): string {
       if (tag.local === "rStyle") runs.at(-1)!.style = attribute(tag, "val");
       else readFormat(tag, runs.at(-1)!.format);
     }
-    if (tag.local === "del") deleted++;
+    if (tag.local === "del" || tag.local === "moveFrom") deleted++;
     if (tag.local === "altChunk") throw new DocumentImportError("UNSAFE_DOCUMENT", "文档包含外部嵌入正文，请在 Word 中展开并另存为 DOCX 后导入。");
     if (deleted) return;
     if (tag.local === "t") inText = true;
@@ -154,7 +154,7 @@ function bodyText(xml: string, stylesXml?: string): string {
     if (tag.local === "p") paragraphs.pop();
     if (tag.local === "r") runs.pop();
     if (tag.local === "tc") cells.pop();
-    if (tag.local === "del") deleted--;
+    if (inBody && (tag.local === "del" || tag.local === "moveFrom") && deleted > 0) deleted--;
     if (tag.local === "body") inBody = false;
   }, value => {
     if (!inBody || !inText || deleted) return;

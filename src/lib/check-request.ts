@@ -26,8 +26,10 @@ export async function readCheckRequest(request: Request): Promise<CheckRequestBo
   return { text, mode: mode ?? "standard" };
 }
 
-/** Read and parse a JSON body no larger than maxBytes, including chunked requests. */
-export async function readJsonBody(request: Request, maxBytes: number): Promise<unknown> {
+const BODY_READ_TIMEOUT_MS = 15_000;
+
+/** Read and parse a JSON body no larger than maxBytes, including chunked requests, with a read timeout. */
+export async function readJsonBody(request: Request, maxBytes: number, timeoutMs = BODY_READ_TIMEOUT_MS): Promise<unknown> {
   const length = request.headers.get("content-length");
   if (length !== null) {
     if (!/^\d+$/.test(length)) throw new CheckRequestError(400, "请求长度格式不正确");
@@ -36,8 +38,10 @@ export async function readJsonBody(request: Request, maxBytes: number): Promise<
   if (request.signal.aborted) throw new CheckRequestError(499, "请求已取消");
   if (!request.body) throw new CheckRequestError(400, "请求格式不正确");
   const reader = request.body.getReader();
+  let timedOut = false;
   const abort = () => { void reader.cancel().catch(() => {}); };
   request.signal.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(() => { timedOut = true; abort(); }, timeoutMs);
   let body: unknown;
   try {
     const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -45,8 +49,10 @@ export async function readJsonBody(request: Request, maxBytes: number): Promise<
     let json = "";
     for (;;) {
       if (request.signal.aborted) throw new CheckRequestError(499, "请求已取消");
+      if (timedOut) throw new CheckRequestError(408, "读取请求超时，请重新提交");
       const { value, done } = await reader.read();
       if (request.signal.aborted) throw new CheckRequestError(499, "请求已取消");
+      if (timedOut) throw new CheckRequestError(408, "读取请求超时，请重新提交");
       if (done) break;
       bytes += value.byteLength;
       if (bytes > maxBytes) {
@@ -60,8 +66,10 @@ export async function readJsonBody(request: Request, maxBytes: number): Promise<
   } catch (error) {
     void reader.cancel().catch(() => {});
     if (error instanceof CheckRequestError) throw error;
+    if (timedOut) throw new CheckRequestError(408, "读取请求超时，请重新提交");
     throw new CheckRequestError(request.signal.aborted ? 499 : 400, request.signal.aborted ? "请求已取消" : "请求格式不正确");
   } finally {
+    clearTimeout(timer);
     request.signal.removeEventListener("abort", abort);
     reader.releaseLock();
   }

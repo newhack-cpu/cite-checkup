@@ -5,6 +5,20 @@ import type { RefResult } from "../verify/types";
 const refs = [parseReference("Original reference 2020.", 1), parseReference("Another reference 2021.", 2)];
 const base: RefResult = { index: 1, raw: refs[0].raw, parsed: refs[0], verdict: "concern", confidence: 0.9, summary: "期刊发布关注声明", suggestion: "Correct metadata 2020.", issues: [], notes: [], fields: [], steps: [] };
 describe("report exports", () => {
+  it("keeps manuscript labels while looking up results by row ID, including gaps and unnumbered rows", () => {
+    const source = [{ ...refs[0], printedNumber: 7 }, refs[1], { ...refs[0], index: 3, printedNumber: 2 }];
+    const byRow = new Map([[1, base]]);
+    const fixed = buildFixedList(source, byRow).split("\n");
+    expect(fixed[0]).toMatch(/^\[7\] Correct metadata/);
+    expect(fixed[1]).toBe("Another reference 2021. 【未完成核查】");
+    expect(fixed[2]).toMatch(/^\[2\] Original reference/);
+    expect(buildStandardList(source, byRow, "gbt").split("\n").map(s => s.match(/^\[\d+\]/)?.[0])).toEqual(["[7]", undefined, "[2]"]);
+    expect(standardEntries(source, byRow, "gbt").map(e => e.index)).toEqual([1, 2, 3]);
+    const report = buildReportMarkdown(source, byRow, false);
+    expect(report).toContain("## 文献 7");
+    expect(report).toContain("第 2 条（原稿未编号）");
+    expect(report).toContain("## 文献 2");
+  });
   it("keeps the original when the DOI is wrong and only a similar candidate was found", () => {
     const candidate = { ...base, verdict: "mismatch" as const, matchStatus: "candidate" as const, suggestion: "A different article. DOI: 10.9999/other" };
     const list = buildFixedList(refs.slice(0, 1), new Map([[1, candidate]]));

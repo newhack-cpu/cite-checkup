@@ -76,6 +76,9 @@ docs/competition/media/reference-video-2026-10-29/mcp/
 docs/competition/media/reference-video-2026-10-29/**/*.log
 docs/competition/media/reference-video-2026-10-29/capture-manifest.json
 
+# 2026-11-17 录制参考版（含本地音视频缓存与 Python TTS 虚拟环境，不进仓库）
+docs/competition/media/reference-video-2026-11-17/
+
 # 验收过程中的截图、日志和备份快照（结论已写在同目录的 json / md 里）
 eval/**/*.png
 eval/**/*.zip
@@ -86,6 +89,15 @@ eval/vision/out/
 
 # 本机浏览器自动化留下的页面快照和截图（复评结论写在 eval/review-* 的 md 里）
 .playwright-cli/
+/.swarm/
 /output/
 # 向量模型文件：由 scripts/fetch-embedding-model.mjs 下载，不进仓库
 /models/
+
+# 未被正式文档直接引用的历史中间评测过程文件（保留在本机，不纳入仓库）
+eval/claims-repair-r[2-6]-*/
+eval/claims-paired-60-*/
+eval/claims-paired-r[2-5]-60-*/
+eval/claims-paired-r6-60-2026-11-27/results/
+eval/claims-challenge-2026-11-26/
+eval/claims-partial-fix-2026-11-26/

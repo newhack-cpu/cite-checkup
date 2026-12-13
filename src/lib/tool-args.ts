@@ -16,7 +16,7 @@ export function unwrapToolArguments(value: unknown): unknown {
 // 2026-11-12 实测：演示用的论断连续 4 次如此，判断和引句都对（引句与原文逐字一致），整条结果却因为多了这个字段作废。
 // 这个字段只是把工具名重复一遍、不带任何内容：键是下面几个之一、值恰好等于本次调用的工具名时才去掉；
 // 值是别的字符串或对象的，不动，留给后面的校验拒绝。
-const NAME_ECHO_KEYS = ["call", "name", "function", "tool"];
+const NAME_ECHO_KEYS = ["call", "name", "function", "tool", "tool_name"];
 
 export function dropToolNameEcho(value: unknown, toolName: string): unknown {
   if (!value || typeof value !== "object" || Array.isArray(value)) return value;
