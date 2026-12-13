@@ -3,6 +3,7 @@
 // 取不到全文时返回 null，由调用方退回摘要；全文出错不会让整次核查失败。
 import { SaxesParser } from "saxes";
 import { importDocument } from "../documents/import";
+import { raceVerifiedArticles } from "./verified-race";
 import { ClaimError } from "./errors";
 import { readBoundedBytes, readBoundedJson, retryableTransport, withDeadline } from "./io";
 import { normalizeDoi, record } from "./request";
@@ -72,6 +73,10 @@ async function fetchAllowed<T>(
       const target = redirectTarget(response.headers.get("location") ?? "");
       if (!target) throw new ClaimError("SOURCE_UNAVAILABLE", "全文下载地址与请求的来源不一致");
       response = await request(target, "error");
+    }
+    if (signal.aborted) {
+      void response.body?.cancel().catch(() => {});
+      signal.throwIfAborted();
     }
     if (response.status === 404) { void response.body?.cancel().catch(() => {}); return null; }
     if (!response.ok) {
@@ -348,41 +353,23 @@ export async function plosFullText(doi: string, signal?: AbortSignal): Promise<F
   return bytes && checkedJats(bytes, doi, "plos_fulltext", article.href);
 }
 
-/** Give Europe PMC a head start. A stalled repository must not consume the entire source budget before trying the publisher. */
-export async function repositoryOrPlosFullText(doi: string, parent?: AbortSignal): Promise<FullText | null> {
-  return firstVerifiedArticle(doi, plosFullText, parent);
+/** Start with Europe PMC. Try the publisher next for PLOS and then the verified
+ * versioned PMC archive. These readers never share one another's trust decision. */
+export function repositoryOrPlosFullText(doi: string, parent?: AbortSignal) {
+  return withDeadline(signal => firstVerifiedArticle(doi, signal, !!plosJournal(doi)), parent, 26_000);
 }
 
-/** Give the primary repository a head start, then cancel the slower read after a verified match. */
 export function repositoryOrPmcFullText(doi: string, parent?: AbortSignal) {
-  return withDeadline(s => firstVerifiedArticle(doi, pmcOaFullText, s), parent, 21_000);
+  return withDeadline(signal => firstVerifiedArticle(doi, signal, false), parent, 21_000);
 }
 
-async function firstVerifiedArticle(doi: string, backup: typeof plosFullText, parent?: AbortSignal): Promise<FullText | null> {
-  const done = new AbortController();
-  const signal = parent ? AbortSignal.any([parent, done.signal]) : done.signal;
-  signal.throwIfAborted();
-  const repository = europePmcFullText(doi, signal);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const missing = new Error("No matching article");
-  const requireArticle = (value: FullText | null) => {
-    if (!value) throw missing;
-    return value;
-  };
+async function firstVerifiedArticle(doi: string, signal: AbortSignal, publisher: boolean): Promise<FullText | null> {
   try {
-    const early = await Promise.race([repository.catch(() => null), new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), 1_500);
-    })]);
+    return await raceVerifiedArticles(doi, signal, europePmcFullText,
+      publisher ? plosFullText : pmcOaFullText, publisher ? pmcOaFullText : undefined);
+  } catch {
     signal.throwIfAborted();
-    if (early) return early;
-    return await Promise.any([repository.then(requireArticle), backup(doi, signal).then(requireArticle)]);
-  } catch (error) {
-    parent?.throwIfAborted();
-    if (error instanceof AggregateError && error.errors.every((cause) => cause === missing)) return null;
     throw new ClaimError("SOURCE_UNAVAILABLE", "开放全文获取未完成");
-  } finally {
-    clearTimeout(timer);
-    done.abort();
   }
 }
 

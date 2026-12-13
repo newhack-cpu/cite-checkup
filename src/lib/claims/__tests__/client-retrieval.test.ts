@@ -3,6 +3,44 @@ import { runClientPrivacyPrefilter } from "../client-retrieval";
 import { chunkEvidence, MAX_RETRIEVED_CHUNKS, normalizeEvidence } from "../retrieval";
 
 describe("browser-side privacy edge pre-retrieval", () => {
+  it("keeps the no-match warning when the only shared concept is a generic translation", () => {
+    const unrelated = "The registry contains trials of several experimental protocols. ".repeat(260);
+    const result = runClientPrivacyPrefilter("这项试验改善了望远镜成像。", unrelated);
+    expect(result.localTranslation).toBe(false);
+    expect(result.zeroMatchFallback).toBe(true);
+    expect(result.warnings.some(w => w.includes("未命中"))).toBe(true);
+  });
+  it("finds an English method at the end instead of sending an unrelated introduction", () => {
+    const intro = "The archive catalogs historic maps and records the condition of each folio. ".repeat(180);
+    const sentence = "A significant difference in accuracy was observed.";
+    const text = intro + "\n" + sentence;
+    const claim = "两组准确率差异显著。";
+    const plain = runClientPrivacyPrefilter(claim, text, false);
+    const found = runClientPrivacyPrefilter(claim, text);
+    expect(plain.zeroMatchFallback).toBe(true);
+    expect(plain.selectedText).not.toContain(sentence);
+    expect(found.selectedText).toContain(sentence);
+    expect(found.zeroMatchFallback).toBe(false);
+    expect(found.localTranslation).toBe(true);
+    expect(found.coveredChars).toBeLessThan(plain.coveredChars);
+  });
+  it("does not let a matching number crowd out the measured unit, even with no model", () => {
+    const claim = "显示时长为250毫秒。";
+    const text = "There were 250 registered visitors. ".repeat(350) + "\nThe display interval was 120 ms.";
+    const out = runClientPrivacyPrefilter(claim, text);
+    expect(out.selectedText).toContain("120 ms");
+    expect(out.localTranslation).toBe(true);
+    expect(chunkEvidence(out.selectedText, "s").length).toBeLessThanOrEqual(MAX_RETRIEVED_CHUNKS);
+  });
+  it("uses original passages for English claims over Chinese text and leaves short material alone", () => {
+    const source = "问卷必须由参与者本人完成。";
+    const claim = "Participants completed the survey.";
+    const out = runClientPrivacyPrefilter(claim, "资料室留有大量前期资料和内部书架索引。".repeat(550) + source);
+    expect(out.selectedText).toContain(source);
+    expect(out.selectedText).not.toContain("survey");
+    expect(out.localTranslation).toBe(true);
+    expect(runClientPrivacyPrefilter(claim, source).localTranslation).toBe(false);
+  });
   it("keeps most of a long unpublished manuscript local while recalling the target passage", () => {
     const filler = Array.from({ length: 12 }, (_, i) => `第 ${i + 1} 节背景讨论：本文讨论了常规实验设置、设备校准步骤与样本采集规范。`.repeat(18)).join("\n\n");
     const target = "关键实验结果：在 42 个主题的 84 篇文档样本中，GPT-4 生成的书籍章节引文虚构比例高达 70%，总体虚构率为 18%。";

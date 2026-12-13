@@ -1,10 +1,13 @@
 "use client";
 
+import dynamic from "next/dynamic";
+import type { ComparisonSeed } from "./source-comparison";
+import { matchesEvidence } from "@/lib/claims/provenance";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { runClientPrivacyPrefilter, type ClientPrefilterResult } from "@/lib/claims/client-retrieval";
 import type { CitationContext, ClaimInput, ClaimProgressEvent, ClaimResult, ClaimServiceStatus, ClaimVerdict, VisualClaimResult } from "@/lib/claims/types";
 import { buildClaimReport, CLAIM_LABELS } from "@/lib/claim-report";
-import { readClaimStream, validClaimResult } from "@/lib/claim-stream";
+import { requestClaim } from "@/lib/claim-client";
 import { UPLOAD_LIMIT_BYTES, UPLOAD_LIMIT_MIB } from "@/lib/deployment-limits";
 import { clearClaimHistory, getClaimHistoryServerSnapshot, getClaimHistorySnapshot, removeClaimHistory, saveClaimHistory, subscribeClaimHistory, type ClaimHistoryEntry } from "@/lib/history";
 import { inkDrop, scrollBehavior } from "@/lib/motion";
@@ -14,6 +17,10 @@ import { DocumentImport } from "./document-import";
 import { ClaimFinding } from "./claim-finding";
 import { IconArrow, IconCamera, IconChart, IconCheck, IconChevron, IconDownload, IconHistory, IconShield, IconStop } from "./icons";
 import { formatClientError } from "./network-error";
+
+const SourceComparison = dynamic(() => import("./source-comparison").then(m => m.SourceComparison), {
+  loading: () => <p role="status" className="card p-6">正在打开双来源对读…</p>,
+});
 
 export interface ClaimHandoff {
   claim?: string;
@@ -191,7 +198,8 @@ export function prefilterSummary(result: ClientPrefilterResult) {
   const fallbackNote = result.zeroMatchFallback
     ? `（词面预筛未命中关键词，已回退前 ${result.selectedChunks} 段）`
     : "";
-  return `选中 ${result.selectedChunks} / ${result.totalChunks} 个检索片段，合并后 ${result.sentChars.toLocaleString()} 个字符，${coverage}。${fallbackNote}`;
+  const local = result.localTranslation ? "在本机用中英术语或计量单位补查，可能遗漏其他表达。" : "";
+  return `选中 ${result.selectedChunks} / ${result.totalChunks} 个检索片段，合并后 ${result.sentChars.toLocaleString()} 个字符，${coverage}。${fallbackNote}${local}`;
 }
 
 function LocalEvidencePreview({ claim, evidence, disabled, id }: { claim: string; evidence: string; disabled: boolean; id: string }) {
@@ -208,7 +216,7 @@ function LocalEvidencePreview({ claim, evidence, disabled, id }: { claim: string
       <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[11.5px]">
         <span className="inline-flex items-center gap-1 rounded-full bg-jade/10 px-2 py-0.5 font-semibold text-jade">
           <IconShield className="text-[12px]" />
-          本机预筛 · 未上传全文
+          本机预筛 · 待发送预览
         </span>
         <span className="rounded-full bg-paper-deep/80 px-2 py-0.5 font-mono tabular text-ink-soft">
           片段 {current.selectedChunks}/{current.totalChunks}
@@ -238,7 +246,7 @@ function LocalEvidencePreview({ claim, evidence, disabled, id }: { claim: string
   </div>;
 }
 
-export function ClaimChecker({ handoff }: { handoff?: ClaimHandoff | null }) {
+export function ClaimChecker({ handoff, pairRequest = 0 }: { handoff?: ClaimHandoff | null; pairRequest?: number }) {
   const [edgePrivacy, setEdgePrivacy] = useState(false);
   const [service, setService] = useState<ClaimServiceStatus | null>(null);
   // 仅当收到新的正数 handoff.nonce 时才切换工作台会话；Tab 1 编辑或 handoff 置空绝不卸载已完成的 Tab 2 报告
@@ -259,6 +267,7 @@ export function ClaimChecker({ handoff }: { handoff?: ClaimHandoff | null }) {
     <ClaimForm
       key={appliedHandoff ? String(appliedHandoff.nonce) : "manual"}
       handoff={appliedHandoff}
+      pairRequest={pairRequest}
       service={service}
       edgePrivacy={edgePrivacy}
       togglePrivacy={() => setEdgePrivacy((v) => !v)}
@@ -266,7 +275,8 @@ export function ClaimChecker({ handoff }: { handoff?: ClaimHandoff | null }) {
   );
 }
 
-function ClaimForm({ handoff, service, edgePrivacy, togglePrivacy }: {
+function ClaimForm({ handoff, service, edgePrivacy, togglePrivacy, pairRequest }: {
+  pairRequest: number;
   handoff?: ClaimHandoff | null;
   service: ClaimServiceStatus | null;
   edgePrivacy: boolean;
@@ -295,6 +305,12 @@ function ClaimForm({ handoff, service, edgePrivacy, togglePrivacy }: {
   const [initial, setInitial] = useState<{ input: ClaimInput; result: ClaimResult; localFullText?: string; fromHistory?: boolean } | null>(null);
   const [revision, setRevision] = useState<ClaimResult | null>(null);
   const [visualResult, setVisualResult] = useState<{ result: VisualClaimResult; previews: string[] } | null>(null);
+  const [pair, setPair] = useState<ComparisonSeed | null>(null);
+  const [openedRequest, setOpenedRequest] = useState(handoff?.nonce ?? 0);
+  if (pairRequest > openedRequest) {
+    setOpenedRequest(pairRequest);
+    if (!pair && !running) setPair({ claim, privacy: edgePrivacy });
+  }
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [seconds, setSeconds] = useState(0);
@@ -373,28 +389,11 @@ function ClaimForm({ handoff, service, edgePrivacy, togglePrivacy }: {
     }
     requestAnimationFrame(() => report.current?.scrollIntoView({ behavior: scrollBehavior(), block: "start" }));
     try {
-      const response = await fetch("/api/claims", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
-        signal: controller.signal,
-        body: JSON.stringify(input),
+      const answer = await requestClaim(input, controller.signal, p => {
+        if (abort.current === controller) upsertRagStep(p);
       });
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({})) as { error?: string };
-        throw new Error(typeof body?.error === "string" ? body.error : "请求未完成，请稍后重试");
-      }
-      const contentType = response.headers.get("content-type") ?? "";
-      let body: ClaimResult;
-      if (contentType.includes("application/x-ndjson") && response.body) {
-        body = await readClaimStream(response.body, input.claim, (p) => {
-          if (abort.current === controller && !controller.signal.aborted) upsertRagStep(p);
-        });
-      } else {
-        const raw = await response.json();
-        if (!validClaimResult(raw, input.claim)) throw new Error("核查响应不完整，请重试");
-        body = raw;
-      }
       controller.signal.throwIfAborted();
+      const body = prefilter ? { ...answer, warnings: [...answer.warnings, "送审前已在本机预筛。" + prefilterSummary(prefilter)] } : answer;
       if (mode === "initial") {
         setInitial({ input, result: body, localFullText });
         requestAnimationFrame(() => {
@@ -570,15 +569,20 @@ function ClaimForm({ handoff, service, edgePrivacy, togglePrivacy }: {
     else checkText(draft, revisionEvidence, initial.input.evidenceLabel, "revision");
   }
 
-  function example(kind: "doi" | "text" | "compound") {
+  function example(kind: "doi" | "text" | "compound" | "overlap") {
     setCitationContext(undefined);
     clearChartInputs();
     setImportResetKey((n) => n + 1);
     setEdgeSummary(null);
-    setSourceMode(kind === "compound" ? "text" : kind);
+    setSourceMode(kind === "doi" ? "doi" : "text");
     setHandoffNotice(null);
     setEvidence(""); setLabel(""); setDoi("");
     if (kind === "doi") { setDoi("10.1038/s41598-023-41032-5"); setClaim("在该研究样本中，GPT-3.5生成引文的55%为虚构，GPT-4为18%。"); }
+    else if (kind === "overlap") {
+      setLabel("读者调查（虚构）");
+      setEvidence("这是一份模拟调查。图书馆对50名读者开展借阅调查。按读者证号分别去重后，这50名读者中有32人借阅了推理小说，有29人借阅了漫画。调查允许多选，也可以两类都不借。调查员只保留了两类书的汇总数据。");
+      setClaim("在本次读者调查中，至少有11名读者既借阅了推理小说，又借阅了漫画。");
+    }
     else if (kind === "compound") {
       setLabel("分句核查演示（虚构）");
       setEvidence("以下为虚构的演示材料。研究招募了40名大学生。每名学生在四周内完成了同一套练习。研究人员记录了每周测验成绩，未收集毕业后的就业情况。");
@@ -661,16 +665,39 @@ function ClaimForm({ handoff, service, edgePrivacy, togglePrivacy }: {
     requestAnimationFrame(() => editButton.current?.focus({ preventScroll: true }));
   }
 
+  function compare(carry: boolean) {
+    if (running) return;
+    const first = carry && initial && matchesEvidence(initial.input, initial.result)
+      ? { input: initial.input, result: initial.result, prefiltered: !!initial.localFullText } : undefined;
+    setPair({ claim: first?.result.claim ?? claim, first, privacy: edgePrivacy });
+    window.dispatchEvent(new Event(RUN_STARTED));
+  }
+
+  if (pair) return <SourceComparison seed={pair} onClose={() => {
+    setPair(null);
+    requestAnimationFrame(() => document.getElementById("claim-text")?.focus());
+  }} />;
+
   const actions = <div className="flex flex-wrap gap-2">
+    {initial?.result.status === "complete" && draft === null && !revision &&
+      <button type="button" disabled={running} className={secondaryButton} onClick={() => compare(true)}>再查一份来源</button>}
     {initial?.result.status === "complete" && draft === null && <button type="button" ref={editButton} className={revisionButton} onClick={beginRevision}>{revision ? "继续修改并复核" : "修改这句话并复核"}</button>}
     <button type="button" onClick={download} title="网页格式，可以打印或另存为 PDF" className={secondaryButton}><IconDownload className="text-[15px]" />{revision ? "下载修订对照报告" : "下载论断报告"}</button>
   </div>;
 
   return (
     <div>
-      <div className="mb-6 max-w-3xl md:mb-8">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-4 md:mb-8">
+        <div className="min-w-0 flex-1 basis-[31rem]">
         <h2 className="reveal font-serif text-[28px] font-bold leading-tight tracking-[0.02em] sm:text-[36px]" style={delay(160)}>这句话，原文或图表支持吗？</h2>
-        <p className="reveal mt-3 text-[15px] leading-7 text-ink-soft sm:text-[16px]" style={delay(220)}>输入正文里的一句论断，再给出处：DOI（优先读开放全文）、粘贴原文，或直接上传论文图表/表格截图。系统实时展示检索与核查链路，并给出可定位的原文引句或图表观测依据。</p>
+        <p className="reveal mt-3 text-[15px] leading-7 text-ink-soft sm:text-[16px]" style={delay(220)}>输入论断，提供 DOI、原文或图表。核查后可逐句回到证据，也能换一份来源，比较同一句话得到的不同判断。</p>
+        </div>
+        <button type="button" disabled={running} onClick={() => compare(false)}
+          className="group flex w-full items-center gap-3 rounded-xl border border-seal/25 bg-card px-4 py-3 text-left shadow-sm hover:border-seal/60 focus-visible:outline-2 focus-visible:outline-seal disabled:opacity-50 sm:w-auto">
+          <span aria-hidden className="font-mono text-xl text-seal">A⇄B</span>
+          <span><strong className="block font-serif">双来源对读</strong><span className="block text-xs leading-5 text-ink-faint">独立核查，逐份看引句</span></span>
+          <IconArrow className="ml-auto text-seal transition-transform group-hover:translate-x-0.5" />
+        </button>
       </div>
 
       {handoffNotice && (
@@ -817,6 +844,7 @@ function ClaimForm({ handoff, service, edgePrivacy, togglePrivacy }: {
           <button type="button" disabled={running} onClick={() => example("doi")} className="inline-flex h-9 items-center rounded-full px-3 text-[13px] text-seal transition hover:bg-seal/8 focus-visible:outline-2 focus-visible:outline-seal disabled:opacity-45">试用开放全文 DOI</button>
           <button type="button" disabled={running} onClick={() => example("text")} className="inline-flex h-9 items-center rounded-full px-3 text-[13px] text-seal transition hover:bg-seal/8 focus-visible:outline-2 focus-visible:outline-seal disabled:opacity-45">试用矛盾材料</button>
           <button type="button" disabled={running} onClick={() => example("compound")} className="inline-flex h-9 items-center rounded-full px-3 text-[13px] text-seal transition hover:bg-seal/8 focus-visible:outline-2 focus-visible:outline-seal disabled:opacity-45">试用分句对照</button>
+          <button type="button" disabled={running} onClick={() => example("overlap")} className="inline-flex h-9 items-center rounded-full px-3 text-[13px] text-seal transition hover:bg-seal/8 focus-visible:outline-2 focus-visible:outline-seal disabled:opacity-45">试用交集复算</button>
           <button type="button" disabled={running} onClick={() => void loadDemoChart()} className="inline-flex h-9 items-center gap-1 rounded-full px-3 text-[13px] text-seal transition hover:bg-seal/8 focus-visible:outline-2 focus-visible:outline-seal disabled:opacity-45"><IconChart className="text-[14px]" />试用图表核查</button>
           {history.length > 0 && (
             <button

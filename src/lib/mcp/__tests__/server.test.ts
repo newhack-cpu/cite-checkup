@@ -139,6 +139,34 @@ describe("cite-checkup MCP server", () => {
     expect(result.isError).toBe(true);
   });
 
+  it("can return a calculation linked to numbered quotes and suppresses it on displaced text", async () => {
+    vi.stubEnv("DEEPSEEK_API_KEY", "fixture-key-never-real");
+    const claims = await import("../../claims");
+    const claim = "到场率为80%。";
+    const text = "最终签到表显示，50名报名者中有36名到场。";
+    const segment = { sourceId: "s1", start: 0, end: text.length };
+    const mock = vi.spyOn(claims, "checkClaim").mockResolvedValue({
+      status: "complete", claim, verdict: "contradicted", explanation: "与签到人数不符",
+      citations: [{ ...segment, chunkId: "k", quote: text }], chunks: [{ ...segment, id: "k", text, score: 1 }],
+      source: { id: "s1", kind: "user_provided", label: "签到表", retrievedAt: "2026-12-13T00:00:00Z",
+        scope: "user_provided_text", totalChars: text.length },
+      coverage: { scope: "user_provided_text", totalChunks: 1, retrievedChunks: 1, retrievedChars: text.length, method: "all-chunks" },
+      warnings: [], model: "fixture-model",
+    });
+    const client = await connect();
+    try {
+      const call = (evidence_text: string) => client.callTool({ name: "check_claim", arguments: { claim, evidence_text } });
+      const result = await call(text);
+      expect(result.structuredContent).toMatchObject({ coverage: { retrievedChunks: 1, totalChunks: 1 },
+        calculation: { kind: "percentage_points", citationNumbers: [1], formula: expect.stringContaining("低 8 个百分点") } });
+      expect((result.content as { text: string }[])[0].text).toContain("引句 1");
+      expect((await call(text.replace("36", "37"))).structuredContent).not.toHaveProperty("calculation");
+    } finally {
+      mock.mockRestore();
+      await client.close();
+    }
+  });
+
   it("does not hardcode DeepSeek in check_claim description and does not burn hourly quota on invalid args or unconfigured AI", async () => {
     const client = await connect();
     const { tools } = await client.listTools();

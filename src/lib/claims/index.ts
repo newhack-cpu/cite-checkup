@@ -116,7 +116,9 @@ export async function checkClaim(
 
       const judgeStart = Date.now();
       emit({ stage: "judge", status: "running", label: "论断核查与引句校验", detail: "模型输出结构化判断，服务端逐字核验原文引句位置" });
-      let judgment = await judgeRetrievedEvidence(input.claim, source, chunks, signal, "initial", input.citationContext);
+      let countAudited = false;
+      let judgment = await judgeRetrievedEvidence(input.claim, source, chunks, signal, "initial", input.citationContext,
+        () => { countAudited = true; });
       signal.throwIfAborted();
       emit({ stage: "judge", status: "done", label: "初判与引句定位完成", detail: `已核验 ${judgment.citations.length} 条逐字原文引句`, ms: Date.now() - judgeStart });
 
@@ -129,7 +131,10 @@ export async function checkClaim(
         signal.throwIfAborted();
         emit({ stage: "verify", status: "done", label: "逐项复核完成", ms: Date.now() - verifyStart });
       }
-      if (judgment.verdict === "contradicted") {
+      if (countAudited) {
+        emit({ stage: "verify", status: "done", label: "计数条件与范围复核完成", detail: "两次提取的计数口径和数字一致，程序已复算" });
+        result.warnings.push("分组、时段和数字经两次模型提取核对，程序根据引句复算。仍需确认总体、统计单位与适用条件。");
+      } else if (judgment.verdict === "contradicted") {
         // 总体或其他范围的结果不能否定限定范围的论断（摘要里 GPT-4 总体 18% 不能否定“书籍章节七成”）：引句没覆盖论断的限定词时改判证据不足
         const scopeStart = Date.now();
         emit({ stage: "verify", status: "running", label: "矛盾范围复核", detail: "核对引句与论断是否指向同一研究对象、样本范围与条件" });
@@ -150,11 +155,11 @@ export async function checkClaim(
           const named = scope.missing.map((qualifier) => `“${qualifier}”`).join("、");
           const initial = judgment.explanation.length > 300 ? `${judgment.explanation.slice(0, 300)}…` : judgment.explanation;
           if (scope.reason === "no_counterexample") {
-            return { ...result, ...judgment, status: "complete", verdict: "insufficient_evidence",
+            return { ...result, ...judgment, overlap: undefined, status: "complete", verdict: "insufficient_evidence",
               explanation: `对于论断中的${named}，引句没有给出既满足论断条件又与该说法相反的具体情形。现有证据不足以据此否定该说法。`,
               warnings: [...result.warnings, `模型初判为“与证据矛盾”，范围复核未找到符合条件的反例，已改判为“证据不足”。初判理由：${initial}`] };
           }
-          return { ...result, ...judgment, status: "complete", verdict: "insufficient_evidence",
+          return { ...result, ...judgment, overlap: undefined, status: "complete", verdict: "insufficient_evidence",
             explanation: `引句给出的是更大范围或其他条件下的结果，没有单独报告论断限定的${named}；这样的数据不能直接否定论断，现有证据不足以判断。要下结论，需要原文中关于${named}的数据。`,
             warnings: [...result.warnings, `模型初判为“与证据矛盾”，范围复核发现引句没有单独报告${named}，已改判为“证据不足”。初判理由：${initial}`] };
         }

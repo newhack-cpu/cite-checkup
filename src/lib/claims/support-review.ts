@@ -1,6 +1,6 @@
 import { continuationBoundaries, JudgmentValidationError, validateJudgment } from "./judge";
 import { record } from "./request";
-import type { ClaimVerdict, EvidenceChunk } from "./types";
+import type { ClaimCitation, ClaimVerdict, EvidenceChunk } from "./types";
 
 // Quoted wording, including a claim *about* disagreement, is not the assessor's conclusion.
 function rejectsClaim(explanation: string): boolean {
@@ -38,6 +38,64 @@ function assertsStatistic(claim: string, terms: RegExp) {
   return false;
 }
 
+export function timedPurpose(text: string) {
+  return /(?:用于|用来|为了|旨在|\bused (?:to|for)\b|\bfor the purpose of\b)/iu.test(text) &&
+    /\d\s*(?:毫秒|分钟|秒|小时|ms\b|seconds?\b|minutes?\b|hours?\b)/iu.test(text);
+}
+
+function experimentNumbers(text: string) {
+  const values = new Set<number>();
+  for (const m of text.matchAll(/(?:\bexperiment\s*#?\s*|实验\s*)([1-9]\d{0,2}(?![\da-z])|[一二三四五六七八九](?![十百]))|第([一二三四五六七八九])(?:个|项)?实验/giu)) {
+    const n = m[1] || m[2];
+    values.add(Number(n) || "〇一二三四五六七八九".indexOf(n));
+  }
+  return values;
+}
+
+// Article flattening keeps figure/table titles but may omit the actual chart.
+// Point to literal text only. Captions can name the measure; values and their
+// conditions must still be established in the retrieved material.
+export function statisticCaptions(claim: string, chunks: EvidenceChunk[]) {
+  const requested = statistics.filter(s => assertsStatistic(claim, s.terms));
+  if (!requested.length) return [];
+  const experiments = experimentNumbers(claim);
+  const seen = new Set<string>();
+  const candidates = [];
+  for (const chunk of chunks) {
+    const titles = /^(?:[ \t#]*)(?:fig(?:ure)?\.?|table|图|表)[ \t]*[a-z]?\d+[a-z]?[.：:、]?[ \t]*(?:\r?\n[ \t]*)?[^\r\n]{5,320}$/gimu;
+    for (const m of chunk.text.matchAll(titles)) {
+      const literal = m[0];
+      const measures = requested.filter(s => s.terms.test(literal)).map(s => s.name);
+      if (!measures.length) continue;
+      const start = chunk.start + m.index;
+      const key = JSON.stringify([chunk.sourceId, start, literal]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const other = experimentNumbers(literal);
+      const mismatch = experiments.size === 1 && other.size === 1 && !experiments.has([...other][0]);
+      candidates.push({ sourceId: chunk.sourceId, chunkId: chunk.id, start, end: start + literal.length,
+        literal, measures, mismatch });
+    }
+  }
+  return candidates;
+}
+
+export function checkCaptionScope(titles: ReturnType<typeof statisticCaptions>,
+  result: { verdict: ClaimVerdict; citations: ClaimCitation[] }) {
+  if (result.verdict !== "supported" && result.verdict !== "contradicted") return;
+  // Offsets are absolute in a normalized source, even for overlapping chunks.
+  for (const t of titles) {
+    if (!t.mismatch) continue;
+    for (const c of result.citations) {
+      if (c.sourceId !== t.sourceId || c.start >= t.end || c.end <= t.start) continue;
+      const span = t.literal.slice(Math.max(0, c.start - t.start), c.end - t.start);
+      if (statistics.some(s => t.measures.includes(s.name) && s.terms.test(span))) {
+        throw new JudgmentValidationError("inconsistent_review");
+      }
+    }
+  }
+}
+
 export function supportReviewFocus(claim: string, judgment: ReturnType<typeof validateJudgment>) {
   if (judgment.verdict !== "supported" && judgment.verdict !== "partially_supported") return;
   const quotes = judgment.citations.map(c => c.quote).join("\n");
@@ -53,7 +111,9 @@ export function supportReviewFocus(claim: string, judgment: ReturnType<typeof va
   // A model can paraphrase the claim with its ordering reversed, yielding internally
   // consistent prose about the wrong claim. Audit explicit comparative predicates as written.
   const comparison = /(?:比(?!较|例|率|重|值|如)[^。；！？]{1,90}?(?:更[多少高低快慢大小长短]|[多少高低快慢大小长短](?=[\s\d一二两三四五六七八九十百千万。；，、]|$))|\b(?:more|fewer|less|higher|lower|faster|slower|greater|larger|smaller|longer|shorter)\b[^.!?;]{0,90}\bthan\b)/iu;
-  if (judgment.verdict === "supported" && (comparison.test(claim) || rejectsClaim(judgment.explanation))) return { unnamedStatistics };
+  if (judgment.verdict === "supported" && (comparison.test(claim) ||
+    /比[^，。；！？]{1,70}[多少](?:减|降|升|增|提|花|耗|用|得|损|赚|付|做|读|写)/u.test(claim) ||
+    rejectsClaim(judgment.explanation))) return { unnamedStatistics };
 }
 
 const labels = {

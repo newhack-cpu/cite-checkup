@@ -110,10 +110,12 @@ const EMPTY_REFS: ParsedRef[] = [];
 export function Checker({
   active = true,
   onCheckClaim,
+  onOpenComparison,
   onSourceChange,
 }: {
   active?: boolean;
   onCheckClaim?: (payload: Omit<ClaimHandoff, "nonce">) => void;
+  onOpenComparison?: () => void;
   onSourceChange?: () => void;
 } = {}) {
   // 服务端渲染和水合时为 false，脚本接管后为 true。慢网络（如魔搭）下页面先出现、脚本后到：
@@ -611,17 +613,27 @@ export function Checker({
           参考文献，逐条体检
         </h2>
         <p className="reveal mt-3 text-[15px] leading-7 text-ink-soft sm:text-[16px]" style={delay(220)}>
-          粘贴书目核对作者、年份与撤稿记录。导入整篇论文，还能从正文引注追到原文，判断这句话有没有依据。
+          粘贴书目，核对作者、年份与撤稿记录。导入整篇论文，追溯正文引注。还可以用两份来源核查同一句话。
         </p>
         </div>
         {!text.trim() && !manuscript && (
-          <button type="button" disabled={!hydrated || running} onClick={() => void loadSampleManuscript()}
-            className="group flex w-full items-center gap-3 rounded-xl border border-seal/20 bg-card px-4 py-3 text-left shadow-sm transition hover:border-seal/60 focus-visible:outline-2 focus-visible:outline-seal sm:w-auto">
-            <IconBook className="text-[22px] text-seal" />
-            <span><span className="block font-serif text-[16px] font-bold">体验整篇论文批注</span>
-              <span className="block text-[12px] leading-5 text-ink-faint">使用示例，无需上传文件</span></span>
-            <IconArrow className="ml-auto text-seal transition-transform group-hover:translate-x-0.5" />
-          </button>
+          <div className="grid w-full grid-cols-1 divide-y divide-rule overflow-hidden rounded-xl border border-seal/20 bg-card shadow-sm min-[400px]:max-md:grid-cols-2 min-[400px]:max-md:divide-x min-[400px]:max-md:divide-y-0 md:w-[15.5rem]">
+            <button type="button" disabled={!hydrated || running} onClick={() => void loadSampleManuscript()}
+              className="group flex min-h-12 items-center gap-2 px-3 py-2 text-left transition hover:bg-seal/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-seal md:px-4">
+              <IconBook className="shrink-0 text-[20px] text-seal" />
+              <strong className="font-serif text-sm md:text-[15px]">体验整篇论文批注</strong>
+              <IconArrow className="ml-auto shrink-0 text-seal transition-transform group-hover:translate-x-0.5" />
+            </button>
+            {onOpenComparison && <button type="button" disabled={!hydrated || running} onClick={() => {
+              window.dispatchEvent(new Event(RUN_STARTED));
+              onOpenComparison();
+            }} className="group flex min-h-12 items-center gap-2 px-3 py-2 text-left transition hover:bg-seal/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-seal md:px-4">
+              <span aria-hidden className="grid w-5 shrink-0 place-items-center font-mono text-xl text-seal">⇄</span>
+              <strong className="font-serif text-sm md:text-[15px]">双来源对读</strong>
+              <span className="hidden text-[11px] text-ink-faint md:block">同句查两份</span>
+              <IconArrow className="ml-auto shrink-0 text-seal transition-transform group-hover:translate-x-0.5" />
+            </button>}
+          </div>
         )}
       </div>
 

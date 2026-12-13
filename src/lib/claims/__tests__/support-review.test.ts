@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { checkClaim } from "../index";
-import { supportReviewFocus, validateSupportReview } from "../support-review";
+import { checkCaptionScope, statisticCaptions, supportReviewFocus, timedPurpose, validateSupportReview } from "../support-review";
 import { validateJudgment } from "../judge";
 
 const evidenceText = "The heat exposure results in chamber A were twice as large as those in chamber B.";
@@ -95,6 +95,59 @@ describe("suspect positive assessments", () => {
   });
   it("does not accept a non-statistical word as a statistic when forming a direct conflict about a different measurement", () => {
     expect(()=>review({...support,relation:"incompatible_same_conditions",sameQuestion:false,statisticEvidence:"results in chamber A"})).toThrow();
+  });
+});
+
+describe("statistic labels and procedure conditions", () => {
+  const first = "Mean waiting time for Experiment 1.";
+  const second = "Mean waiting time for Experiment 2.";
+  const text = "The waiting time was 8 seconds (Figure 4).\nFigure 4\n" + first + "\nFigure 5. " + second;
+  const piece = { ...chunks[0], start: 301, end: 301 + text.length, text };
+  const titled = statisticCaptions("实验一的平均等待时间是 8 秒。", [piece, {...piece, id: "overlap"}]);
+  const located = (quote: string) => {
+    const start = piece.start + piece.text.indexOf(quote);
+    return {...citation, quote, chunkId: "overlap", start, end: start + quote.length};
+  };
+  it("recognizes linked captions once across chunks, by statistic and experiment rather than figure number", () => {
+    expect(titled.map(t => t.mismatch)).toEqual([false, true]);
+    expect(statisticCaptions("实验一等待时间的中位数为 8 秒。", [piece])).toEqual([]);
+    expect(statisticCaptions("The mean in experiment 1 and experiment 2", [piece]).every(t => !t.mismatch)).toBe(true);
+    expect(statisticCaptions("实验一没有报告平均等待时间。", [piece])).toEqual([]);
+    expect(statisticCaptions("实验二的等待时间中位数", [{...piece, text:"表1 实验一的等待时间中位数"}])[0].mismatch).toBe(true);
+  });
+  it("does not silently accept a different experiment as support or as contradiction", () => {
+    for (const verdict of ["supported", "contradicted"] as const) {
+      expect(() => checkCaptionScope(titled, { verdict, citations:[located(first)] })).not.toThrow();
+      expect(() => checkCaptionScope(titled, { verdict, citations:[located(second)] })).toThrow();
+      expect(() => checkCaptionScope(titled, { verdict, citations:[{...located(second), sourceId: "other"}] })).not.toThrow();
+    }
+    expect(() => checkCaptionScope(titled, { verdict:"insufficient_evidence", citations:[located(second)] })).not.toThrow();
+  });
+  it("sends only the retrieved titles and preserves the cited definition and value", async () => {
+    const claim = "实验一的平均等待时间是 8 秒。";
+    const observation = text.split("\n")[0];
+    const fetcher = vi.fn().mockImplementationOnce((_url, init) => {
+      const payload = JSON.parse(init.body);
+      const { statisticCaptions, retrievedEvidence } = JSON.parse(payload.messages[1].content);
+      expect(statisticCaptions).toHaveLength(2);
+      for (const t of statisticCaptions) {
+        expect(t).toEqual({ chunkId: citation.chunkId, literal: expect.any(String) });
+        expect(retrievedEvidence[0].text).toContain(t.literal);
+      }
+      return Promise.resolve(reply("judge_claim", {...initial, explanation:"图题明确指标，正文给出数值。",
+        citations:[{...citation,quote:observation},{...citation,quote:first}]}));
+    });
+    vi.stubGlobal("fetch",fetcher);
+    const checked = await checkClaim({claim, evidenceText:text});
+    expect(checked.verdict).toBe("supported");
+    expect(checked.citations.map(c => text.slice(c.start,c.end))).toEqual([observation,first]);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it("requests a purpose link only for a measured duration and an explicit use", () => {
+    expect(timedPurpose("用于校时的光脉冲持续 80 毫秒。")).toBe(true);
+    expect(timedPurpose("A signal used for calibration lasts 5 seconds.")).toBe(true);
+    expect(timedPurpose("校时用了 80 毫秒。")).toBe(false);
+    expect(timedPurpose("用于校时的信号有 80 次。")).toBe(false);
   });
 });
 

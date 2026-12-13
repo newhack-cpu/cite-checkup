@@ -377,11 +377,15 @@ describe("verified full text reuse", () => {
     const id = doi(203);
     let expectedId = doi(204);
     const calls = serve([[/www\.ebi\.ac\.uk/, unavailable], [/journals\.plos\.org/, () => xml(jatsFor(expectedId))],
+      [/^pmc\.ncbi\.nlm\.nih\.gov\/tools\/idconv\//, () => Response.json({ status: "ok", records: [] })],
       [/api\.crossref\.org/, () => Response.json({ message: { DOI: id, abstract: "A short database-only abstract." } })]]);
     expect((await fetchDoiEvidence(id)).source.scope).toBe("abstract");
     expectedId = id;
     expect((await fetchDoiEvidence(id)).source.kind).toBe("plos_fulltext");
-    expect(calls).toHaveLength(5);
+    expect(calls.map(call => call.split("/")[0])).toEqual([
+      "www.ebi.ac.uk", "journals.plos.org", "pmc.ncbi.nlm.nih.gov", "api.crossref.org",
+      "www.ebi.ac.uk", "journals.plos.org",
+    ]);
   });
 
   it("aborts an ongoing read without caching it or fetching an abstract; an independent request can retry", async () => {

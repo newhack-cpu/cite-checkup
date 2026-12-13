@@ -5,7 +5,10 @@
 // 没有模型文件、依赖加载失败或超时，都只是少这一路召回：返回 null，由调用方照旧用词面检索。这一步不产生任何结论。
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
+import { vectorExecutor } from "./vector-executor";
 import type { EvidenceChunk } from "./types";
 
 export const EMBEDDING_MODEL = "multilingual-e5-small";
@@ -15,7 +18,7 @@ const WINDOW_OVERLAP = 60;
 const BATCH = 16;
 const CACHE_LIMIT = 4_000;
 
-type Extractor = (texts: string[], options: { pooling: "mean"; normalize: boolean }) => Promise<{ data: Float32Array | number[]; dims: number[] }>;
+type Extractor = (texts: string[], signal: AbortSignal) => Promise<{ data: Float32Array | number[]; dims: number[] }>;
 
 /** 模型目录：默认是工作目录下的 models/；EMBEDDING_MODEL_DIR 可改，设为 off 则关闭向量召回（单元测试用） */
 function modelRoot(): string | null {
@@ -71,18 +74,26 @@ export function sanitizeEmbeddingError(error: unknown): string {
 
 /** 进程内只加载一次；加载失败记一次日志，之后不再重试 */
 function extractor(): Promise<Extractor | null> {
+  if (loadState === "failed") return Promise.resolve(null);
   loading ??= (async () => {
     const root = modelRoot();
     if (!root || !embeddingAvailable()) return null;
     const started = Date.now();
     loadState = "loading";
     try {
-      const { env, pipeline } = await import("@huggingface/transformers");
-      // 只读本机文件，库自己不联网取模型
-      env.allowRemoteModels = false;
-      env.allowLocalModels = true;
-      env.localModelPath = root;
-      const model = (await pipeline("feature-extraction", EMBEDDING_MODEL, { dtype: "q8" })) as unknown as Extractor;
+      const options = { root, name: EMBEDDING_MODEL, threads: Math.min(2, availableParallelism()) };
+      // Keep slow tokenizer / ONNX initialization off the HTTP event loop. An
+      // explicit inline mode lets a maintainer benchmark the same model alone.
+      const model: Extractor = process.env.EMBEDDING_EXECUTION === "inline"
+        ? await (await import("./embedding-worker.mjs")).loadVectors(options)
+        : await vectorExecutor(new Worker(join(process.cwd(), "src/lib/claims/embedding-worker.mjs"), {
+          workerData: { ...options, type: "cite-vectors-v1" }, execArgv: [],
+          env: Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+            /^(?:PATH|PATHEXT|SystemRoot|WINDIR|TMP|TEMP|TMPDIR|LANG|NODE_ENV)$/i.test(key))),
+        }), error => {
+          loadState = "failed";
+          loadError = sanitizeEmbeddingError(error);
+        });
       loadState = "ready";
       loadMs = Date.now() - started;
       return model;
@@ -124,20 +135,25 @@ export async function embedWithCache(
     }
   }
   for (let i = 0; i < missing.length; i += BATCH) {
+    if (i) await new Promise<void>(resolve => setImmediate(resolve));
     signal.throwIfAborted();
     const batch = missing.slice(i, i + BATCH);
-    const output = await model(batch.map((key) => textOf.get(key)!), { pooling: "mean", normalize: true });
+    const output = await model(batch.map((key) => textOf.get(key)!), signal);
+    signal.throwIfAborted();
     const width = output.dims[1];
+    if (output.dims[0] !== batch.length || !Number.isSafeInteger(width) || width < 1 ||
+        output.data.length !== batch.length * width) throw new Error("向量输出维度不匹配");
     batch.forEach((key, row) => {
       const vec = Float32Array.from(output.data.slice(row * width, (row + 1) * width));
       local.set(key, vec);
       targetCache.set(key, vec);
     });
-  }
-  // 简单的容量上限：超出后从最早放入的开始丢；本次请求已把所需向量保存在 local 中，不受并发淘汰影响
-  for (const key of targetCache.keys()) {
-    if (targetCache.size <= cacheLimit) break;
-    targetCache.delete(key);
+    // Evict per batch. An interrupted long document must not leave a cache over
+    // budget. This request already has its own references in local.
+    for (const key of targetCache.keys()) {
+      if (targetCache.size <= cacheLimit) break;
+      targetCache.delete(key);
+    }
   }
   return keys.map((key) => local.get(key)!);
 }
@@ -160,21 +176,78 @@ function dot(a: Float32Array, b: Float32Array): number {
   return sum;
 }
 
-/**
- * 按向量相似度给片段排序，返回前 limit 段（score 是余弦相似度，同分按出现位置）。
- * 向量召回不可用时返回 null。e5 模型约定查询前加 "query: "、文档前加 "passage: "。
- */
-export async function rankByEmbedding(claim: string, chunks: EvidenceChunk[], limit: number, signal: AbortSignal): Promise<EvidenceChunk[] | null> {
+const STRIPES = 8;
+
+/** Visit the start, end and interior of the paper in the first batch. Give
+ * every chunk a turn before revisiting a long chunk's subsequent windows. */
+export function windowOrder(chunks: EvidenceChunk[]) {
+  const pieces = chunks.map(chunk => embeddingWindows(chunk.text));
+  const count = Math.min(STRIPES, chunks.length);
+  const order: { index: number; text: string }[] = [];
+  const rows = Math.ceil(pieces.length / Math.max(1, count));
+  const depth = pieces.reduce((n, windows) => Math.max(n, windows.length), 0);
+  for (let w = 0; w < depth; w++) {
+    for (let row = 0; row < rows; row++) {
+      for (let i = 0; i < count; i++) {
+        const start = Math.floor(i * pieces.length / count);
+        const end = Math.floor((i + 1) * pieces.length / count);
+        if (start + row >= end) continue;
+        const index = i === count - 1 ? end - 1 - row : start + row;
+        const text = pieces[index][w];
+        if (text !== undefined) order.push({ index, text });
+      }
+    }
+  }
+  return order;
+}
+
+type VectorBudget = {
+  budgetMs: number;
+  partial: (seen: number, windows: number, totalWindows: number) => void;
+};
+
+/** Rank completed batches only. Keep the outer request deadline authoritative.
+ * An interrupted call never returns candidates to an already cancelled run. */
+export async function scoreWindows(
+  chunks: EvidenceChunk[], limit: number, signal: AbortSignal,
+  encode: (texts: string[]) => Promise<Float32Array[]>,
+  budget?: VectorBudget, started = performance.now(),
+) {
+  const ordered = windowOrder(chunks);
+  const best = new Map<number, number>();
+  let at = 0;
+  while (at < ordered.length) {
+    signal.throwIfAborted();
+    const batch = ordered.slice(at, at + STRIPES);
+    const before = performance.now();
+    const [query, ...passages] = await encode(batch.map(item => "passage: " + item.text));
+    signal.throwIfAborted();
+    for (const [i, item] of batch.entries()) {
+      const score = dot(query, passages[i]);
+      if (!Number.isFinite(score)) throw new Error("无法计算向量相似度");
+      best.set(item.index, Math.max(best.get(item.index) ?? -1, score));
+    }
+    at += batch.length;
+    if (at === ordered.length) break;
+    // Yield to pending cancellations, HTTP streams and timers between native calls.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    signal.throwIfAborted();
+    const now = performance.now();
+    if (budget && now - started + (now - before) > budget.budgetMs) {
+      budget.partial(best.size, at, ordered.length);
+      break;
+    }
+  }
+  return Array.from(best, ([index, score]) => ({ ...chunks[index], score: Math.round(score * 1_000_000) / 1_000_000 }))
+    .sort((a, b) => b.score - a.score || a.start - b.start).slice(0, limit);
+}
+
+export async function rankByEmbedding(claim: string, chunks: EvidenceChunk[], limit: number, signal: AbortSignal, budget?: VectorBudget): Promise<EvidenceChunk[] | null> {
   if (!chunks.length) return [];
+  const started = performance.now();
   const model = await extractor();
   if (!model) return null;
   signal.throwIfAborted();
-  const windows = chunks.map((chunk) => embeddingWindows(chunk.text));
-  const [query, ...passages] = await embedWithCache(model, [`query: ${claim}`, ...windows.flat().map((text) => `passage: ${text}`)], signal);
-  let at = 0;
-  return chunks.map((chunk, i) => {
-    let best = -1;
-    for (let w = 0; w < windows[i].length; w++) best = Math.max(best, dot(query, passages[at++]));
-    return { ...chunk, score: Math.round(best * 1_000_000) / 1_000_000 };
-  }).sort((a, b) => b.score - a.score || a.start - b.start).slice(0, limit);
+  return scoreWindows(chunks, limit, signal,
+    texts => embedWithCache(model, ["query: " + claim, ...texts], signal), budget, started);
 }

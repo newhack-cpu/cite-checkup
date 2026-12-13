@@ -1,12 +1,14 @@
 import { useState, type ReactNode } from "react";
 import type { ClaimResult, ClaimVerdict } from "@/lib/claims/types";
-import { CLAIM_LABELS, claimScopeLabel } from "@/lib/claim-report";
+import { CLAIM_LABELS, METHOD_LABEL, claimScopeLabel } from "@/lib/claim-report";
 import { scrollBehavior } from "@/lib/motion";
 import { IconChevron } from "./icons";
-import { ClaimEvidence } from "./claim-evidence";
+import { EvidenceReader } from "./claim-evidence";
+import { ratioGap, ratioNote } from "@/lib/claims/ratio-note";
+import { countNote } from "@/lib/claims/count-proof";
+import { OverlapExplorer } from "./overlap-explorer";
 
 const COLORS: Record<ClaimVerdict, string> = { supported: "var(--color-jade)", partially_supported: "var(--color-amber)", contradicted: "var(--color-seal)", insufficient_evidence: "var(--color-slate)" };
-const METHOD_LABEL: Record<ClaimResult["coverage"]["method"], string> = { "hybrid-v2": "混合检索（词面 + 向量语义 + 模型扩展检索词 + 模型重排）", "hybrid-v1": "混合检索（词面 + 模型扩展检索词 + 模型重排）", "bm25-en-zh-v1": "词面检索", "all-chunks": "材料较短，全部片段参与判断" };
 
 interface FindingProps {
   result: ClaimResult;
@@ -34,6 +36,9 @@ export function ClaimFinding({ result, title, idPrefix, actions, onProvideText }
   const verdictColor = result.status === "complete" && result.verdict ? COLORS[result.verdict] : "var(--color-slate)";
   const keyWarnings = result.warnings.filter((w) => !isRoutineWarning(w));
   const routineWarnings = result.warnings.filter(isRoutineWarning);
+  const ratio = result.status === "complete" ? ratioNote(result.claim, result.citations) : undefined;
+  const count = countNote(result);
+  const gap = ratioGap(result);
   return (
     <article id={`${idPrefix}-report`} className="min-w-0 scroll-mt-24 space-y-3" aria-label={title}>
       <section className="card enter overflow-hidden">
@@ -73,6 +78,65 @@ export function ClaimFinding({ result, title, idPrefix, actions, onProvideText }
               </ol>
             </section>
           ) : <p className="mt-4 whitespace-pre-line break-words text-[16px] leading-8 text-ink-soft">{result.explanation}</p>}
+          {ratio && ratio.claimExpression !== ratio.evidenceExpression && (
+            <aside className="mt-4 rounded-xl border border-jade/20 bg-jade/[0.04] px-4 py-3 text-[13px] leading-6 text-ink-soft" aria-label="比例复算">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <strong className="text-jade">比例复算</strong>
+                <span>论断「{ratio.claimExpression}」</span><span aria-hidden>＝</span>
+                <a href={`#${idPrefix}-quote-${ratio.citationIndex}`} className="underline underline-offset-4">引句 {ratio.citationIndex + 1}「{ratio.evidenceExpression}」</a>
+                <span aria-hidden>＝</span><b className="font-mono text-base text-jade">{ratio.reducedFraction}</b>
+              </div>
+              <p>{ratio.reminder}</p>
+            </aside>
+          )}
+          {gap && (
+            <aside className="mt-4 rounded-xl border border-seal/20 bg-seal/[0.04] px-4 py-3 text-[13px] leading-6 text-ink-soft" aria-label="比例复算">
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <strong className="text-seal">比例复算</strong>
+                <span>论断 {gap.claimPercent}%</span>
+                <a href={"#" + idPrefix + "-quote-" + gap.citationIndex} className="underline underline-offset-4">
+                  引句 {gap.citationIndex + 1}「{gap.evidenceExpression}」为 {gap.evidencePercent}%
+                </a>
+                <b>{gap.label}</b>
+              </div>
+              <p>{gap.reminder}</p>
+            </aside>
+          )}
+          {count && (
+            <aside className="mt-4 rounded-xl border border-jade/20 bg-jade/[0.04] p-4 text-sm leading-6 text-ink-soft" aria-label="交集复算">
+              <div className="flex flex-wrap items-baseline justify-between gap-1">
+                <h3 className="font-serif text-base font-bold text-jade">交集复算</h3>
+                <strong className="font-mono text-lg text-ink">{count.min} – {count.max}</strong>
+              </div>
+              <ul className="my-2 space-y-1">
+                {([count.witness.total, count.witness.left, count.witness.right]).map((term, i) => (
+                  <li key={i} className="break-words">
+                    <b>{["总体", "第一组", "第二组"][i]} {term.value}</b> · <a className="underline underline-offset-4" href={"#" + idPrefix + "-quote-" + count.indexes[i]}>
+                      引句 {count.indexes[i] + 1}「{term.quote}」
+                    </a>
+                  </li>
+                ))}
+              </ul>
+              <div className="border-y border-jade/20 py-2 font-mono text-[13px] text-ink">
+                <p>下界 {count.lower}</p><p>上界 {count.upper}</p>
+              </div>
+              <p className="mt-2 font-medium text-ink">{count.conclusion}</p>
+              <p className="text-[13px]">{count.reminder}</p>
+              <OverlapExplorer count={count} key={[count.comparison, count.target, count.witness.total.value, count.witness.left.value, count.witness.right.value].join("/")} />
+            </aside>
+          )}
+          {result.chunks.length > 0 && <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 print:hidden">
+            <button type="button" className="rounded-full border border-jade/30 px-3 py-2 text-[13px] font-semibold text-jade hover:bg-jade/5 focus-visible:outline-2"
+              onClick={() => {
+                setShowEvidence(true);
+                requestAnimationFrame(() => {
+                  const input = document.getElementById(idPrefix + "-find");
+                  input?.focus({ preventScroll: true });
+                  input?.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
+                });
+              }}>在 {result.chunks.length} 个片段里查找</button>
+            {result.status !== "complete" && <p className="text-[13px] text-ink-soft">可以先查原文中的数字和关键词，手动复核。</p>}
+          </div>}
           {result.source?.scope === "abstract" && (
             <aside className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber/30 bg-amber/5 px-4 py-3">
               <div className="min-w-0 flex-1 basis-56 text-[14px] leading-6">
@@ -122,7 +186,8 @@ export function ClaimFinding({ result, title, idPrefix, actions, onProvideText }
           <span className="inline-flex items-center gap-1 text-[13px] text-ink-faint">{showEvidence ? "收起" : "展开"}<IconChevron className={`transition-transform duration-300 ${showEvidence ? "rotate-180" : ""}`} /></span>
         </button>
         <div className="collapsible" data-open={showEvidence} inert={!showEvidence}>
-          <div><div className="mt-5 space-y-5">{result.chunks.map(chunk => <ClaimEvidence key={chunk.id} chunk={chunk} citations={result.citations} idPrefix={idPrefix} />)}</div></div>
+          <div style={{ overflow: "clip" }}><EvidenceReader result={result} idPrefix={idPrefix}
+            key={JSON.stringify([idPrefix, result.claim, result.source?.retrievedAt])} /></div>
         </div>
       </section>}
     </article>

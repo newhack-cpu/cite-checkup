@@ -1,3 +1,4 @@
+import { shareArticle } from "./shared-article";
 import { ClaimError } from "./errors";
 import { arxivFullText, arxivIdFromDoi, repositoryOrPmcFullText, plosJournal, repositoryOrPlosFullText, type FullText } from "./fulltext";
 import { readBoundedJson, retryableTransport, withDeadline } from "./io";
@@ -5,6 +6,9 @@ import { normalizeDoi, record } from "./request";
 import { normalizeEvidence, type SectionRange } from "./retrieval";
 import { orderedAuthors, personalName } from "./source-authors";
 import type { ClaimSource } from "./types";
+
+const sharedPlos = shareArticle(repositoryOrPlosFullText);
+const sharedPmc = shareArticle(repositoryOrPmcFullText);
 
 const MAX_ABSTRACT_CHARS = 60_000;
 
@@ -158,8 +162,8 @@ export async function fetchDoiEvidence(inputDoi: string, signal?: AbortSignal, o
   };
   const hasPublisher = allowFullText && !!plosJournal(doi);
   if (hasPublisher) {
-    // Both JATS endpoints independently identify the article. No Crossref lookup is needed on a successful cold read.
-    const full = await attemptFullText(() => repositoryOrPlosFullText(doi, signal));
+    // All three JATS endpoints independently identify the article. No Crossref lookup is needed on a successful cold read.
+    const full = await attemptFullText(() => sharedPlos(doi, signal));
     if (full) return full;
   }
   const crossref = new URL(`https://api.crossref.org/works/${encodeURIComponent(doi)}`);
@@ -183,7 +187,7 @@ export async function fetchDoiEvidence(inputDoi: string, signal?: AbortSignal, o
   if (allowFullText) {
     const ownArxiv = arxivIdFromDoi(doi);
     if (!hasPublisher && !ownArxiv) {
-      const full = await attemptFullText(() => repositoryOrPmcFullText(doi, signal));
+      const full = await attemptFullText(() => sharedPmc(doi, signal));
       if (full) return full;
     }
     const preprint = ownArxiv ?? arxivPreprint(message);

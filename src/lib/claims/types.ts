@@ -61,7 +61,15 @@ export interface ReviewedPart {
   citationIndexes: number[];
 }
 
+/** Verbatim operand spans only. Bounds are always recomputed from these inputs. */
+export interface OverlapWitness {
+  total: { value: number; quote: string };
+  left: { value: number; quote: string };
+  right: { value: number; quote: string };
+}
+
 export interface ClaimResult {
+  overlap?: OverlapWitness;
   parts?: ReviewedPart[];
   status: "complete" | "incomplete";
   claim: string;

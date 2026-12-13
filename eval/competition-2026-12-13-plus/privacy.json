@@ -1,0 +1,569 @@
+{
+  "hash": "96a05c2acbcdc87fb7a1d1a999698f854dd3a7356df80c397e69e31ace0f2ca9",
+  "summary": {
+    "cases": 24,
+    "located": 24,
+    "original": 18,
+    "current": 21,
+    "improved": [
+      "W8",
+      "K5",
+      "B8"
+    ],
+    "lost": []
+  },
+  "rows": [
+    {
+      "id": "W1",
+      "doc": "walters2023",
+      "lang": "en",
+      "source": "pmc_oa_fulltext",
+      "articleHash": "f2e4d3886957fd061baaa0a93c23335e749c41f4478659a2ba42bb4e309b4568",
+      "chars": 24256,
+      "foundInArticle": true,
+      "original": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 6195
+      },
+      "current": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 6195
+      }
+    },
+    {
+      "id": "W2",
+      "doc": "walters2023",
+      "lang": "en",
+      "source": "pmc_oa_fulltext",
+      "articleHash": "f2e4d3886957fd061baaa0a93c23335e749c41f4478659a2ba42bb4e309b4568",
+      "chars": 24256,
+      "foundInArticle": true,
+      "original": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 6117
+      },
+      "current": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 6117
+      }
+    },
+    {
+      "id": "W3",
+      "doc": "walters2023",
+      "lang": "en",
+      "source": "pmc_oa_fulltext",
+      "articleHash": "f2e4d3886957fd061baaa0a93c23335e749c41f4478659a2ba42bb4e309b4568",
+      "chars": 24256,
+      "foundInArticle": true,
+      "original": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 6197
+      },
+      "current": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 6197
+      }
+    },
+    {
+      "id": "W4",
+      "doc": "walters2023",
+      "lang": "en",
+      "source": "pmc_oa_fulltext",
+      "articleHash": "f2e4d3886957fd061baaa0a93c23335e749c41f4478659a2ba42bb4e309b4568",
+      "chars": 24256,
+      "foundInArticle": true,
+      "original": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 5964
+      },
+      "current": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 5964
+      }
+    },
+    {
+      "id": "W5",
+      "doc": "walters2023",
+      "lang": "zh",
+      "source": "pmc_oa_fulltext",
+      "articleHash": "f2e4d3886957fd061baaa0a93c23335e749c41f4478659a2ba42bb4e309b4568",
+      "chars": 24256,
+      "foundInArticle": true,
+      "original": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 6061
+      },
+      "current": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": true,
+        "selected": 6,
+        "sent": 5757
+      }
+    },
+    {
+      "id": "W6",
+      "doc": "walters2023",
+      "lang": "zh",
+      "source": "pmc_oa_fulltext",
+      "articleHash": "f2e4d3886957fd061baaa0a93c23335e749c41f4478659a2ba42bb4e309b4568",
+      "chars": 24256,
+      "foundInArticle": true,
+      "original": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 6024
+      },
+      "current": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": true,
+        "selected": 6,
+        "sent": 6059
+      }
+    },
+    {
+      "id": "W7",
+      "doc": "walters2023",
+      "lang": "zh",
+      "source": "pmc_oa_fulltext",
+      "articleHash": "f2e4d3886957fd061baaa0a93c23335e749c41f4478659a2ba42bb4e309b4568",
+      "chars": 24256,
+      "foundInArticle": true,
+      "original": {
+        "hit": false,
+        "fallback": true,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 5667
+      },
+      "current": {
+        "hit": false,
+        "fallback": false,
+        "supplemented": true,
+        "selected": 6,
+        "sent": 5999
+      }
+    },
+    {
+      "id": "W8",
+      "doc": "walters2023",
+      "lang": "zh",
+      "source": "pmc_oa_fulltext",
+      "articleHash": "f2e4d3886957fd061baaa0a93c23335e749c41f4478659a2ba42bb4e309b4568",
+      "chars": 24256,
+      "foundInArticle": true,
+      "original": {
+        "hit": false,
+        "fallback": true,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 5667
+      },
+      "current": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": true,
+        "selected": 6,
+        "sent": 6128
+      }
+    },
+    {
+      "id": "K1",
+      "doc": "kung2023",
+      "lang": "en",
+      "source": "pmc_oa_fulltext",
+      "articleHash": "89c8c3921a2f456376534c7eff1a1f49089f218dcbe9ac11f482dd1332856a4e",
+      "chars": 29642,
+      "foundInArticle": true,
+      "original": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 6101
+      },
+      "current": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 6101
+      }
+    },
+    {
+      "id": "K2",
+      "doc": "kung2023",
+      "lang": "en",
+      "source": "pmc_oa_fulltext",
+      "articleHash": "89c8c3921a2f456376534c7eff1a1f49089f218dcbe9ac11f482dd1332856a4e",
+      "chars": 29642,
+      "foundInArticle": true,
+      "original": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 5899
+      },
+      "current": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 5899
+      }
+    },
+    {
+      "id": "K3",
+      "doc": "kung2023",
+      "lang": "en",
+      "source": "pmc_oa_fulltext",
+      "articleHash": "89c8c3921a2f456376534c7eff1a1f49089f218dcbe9ac11f482dd1332856a4e",
+      "chars": 29642,
+      "foundInArticle": true,
+      "original": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 5894
+      },
+      "current": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 5894
+      }
+    },
+    {
+      "id": "K4",
+      "doc": "kung2023",
+      "lang": "en",
+      "source": "pmc_oa_fulltext",
+      "articleHash": "89c8c3921a2f456376534c7eff1a1f49089f218dcbe9ac11f482dd1332856a4e",
+      "chars": 29642,
+      "foundInArticle": true,
+      "original": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 6074
+      },
+      "current": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 6074
+      }
+    },
+    {
+      "id": "K5",
+      "doc": "kung2023",
+      "lang": "zh",
+      "source": "pmc_oa_fulltext",
+      "articleHash": "89c8c3921a2f456376534c7eff1a1f49089f218dcbe9ac11f482dd1332856a4e",
+      "chars": 29642,
+      "foundInArticle": true,
+      "original": {
+        "hit": false,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 5964
+      },
+      "current": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": true,
+        "selected": 6,
+        "sent": 5825
+      }
+    },
+    {
+      "id": "K6",
+      "doc": "kung2023",
+      "lang": "zh",
+      "source": "pmc_oa_fulltext",
+      "articleHash": "89c8c3921a2f456376534c7eff1a1f49089f218dcbe9ac11f482dd1332856a4e",
+      "chars": 29642,
+      "foundInArticle": true,
+      "original": {
+        "hit": false,
+        "fallback": true,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 5924
+      },
+      "current": {
+        "hit": false,
+        "fallback": true,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 5924
+      }
+    },
+    {
+      "id": "K7",
+      "doc": "kung2023",
+      "lang": "zh",
+      "source": "pmc_oa_fulltext",
+      "articleHash": "89c8c3921a2f456376534c7eff1a1f49089f218dcbe9ac11f482dd1332856a4e",
+      "chars": 29642,
+      "foundInArticle": true,
+      "original": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 5957
+      },
+      "current": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": true,
+        "selected": 6,
+        "sent": 6012
+      }
+    },
+    {
+      "id": "K8",
+      "doc": "kung2023",
+      "lang": "zh",
+      "source": "pmc_oa_fulltext",
+      "articleHash": "89c8c3921a2f456376534c7eff1a1f49089f218dcbe9ac11f482dd1332856a4e",
+      "chars": 29642,
+      "foundInArticle": true,
+      "original": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 1,
+        "sent": 1200
+      },
+      "current": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 1,
+        "sent": 1200
+      }
+    },
+    {
+      "id": "B1",
+      "doc": "bhattacharyya2023",
+      "lang": "en",
+      "source": "pmc_oa_fulltext",
+      "articleHash": "883f309f01057ca3d5f02fc7eb41cd23df20deef428524af58e850f0ff55b4f1",
+      "chars": 13476,
+      "foundInArticle": true,
+      "original": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 5839
+      },
+      "current": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 5839
+      }
+    },
+    {
+      "id": "B2",
+      "doc": "bhattacharyya2023",
+      "lang": "en",
+      "source": "pmc_oa_fulltext",
+      "articleHash": "883f309f01057ca3d5f02fc7eb41cd23df20deef428524af58e850f0ff55b4f1",
+      "chars": 13476,
+      "foundInArticle": true,
+      "original": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 5891
+      },
+      "current": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 5891
+      }
+    },
+    {
+      "id": "B3",
+      "doc": "bhattacharyya2023",
+      "lang": "en",
+      "source": "pmc_oa_fulltext",
+      "articleHash": "883f309f01057ca3d5f02fc7eb41cd23df20deef428524af58e850f0ff55b4f1",
+      "chars": 13476,
+      "foundInArticle": true,
+      "original": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 5963
+      },
+      "current": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 5963
+      }
+    },
+    {
+      "id": "B4",
+      "doc": "bhattacharyya2023",
+      "lang": "en",
+      "source": "pmc_oa_fulltext",
+      "articleHash": "883f309f01057ca3d5f02fc7eb41cd23df20deef428524af58e850f0ff55b4f1",
+      "chars": 13476,
+      "foundInArticle": true,
+      "original": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 5971
+      },
+      "current": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 5971
+      }
+    },
+    {
+      "id": "B5",
+      "doc": "bhattacharyya2023",
+      "lang": "zh",
+      "source": "pmc_oa_fulltext",
+      "articleHash": "883f309f01057ca3d5f02fc7eb41cd23df20deef428524af58e850f0ff55b4f1",
+      "chars": 13476,
+      "foundInArticle": true,
+      "original": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 6168
+      },
+      "current": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 6168
+      }
+    },
+    {
+      "id": "B6",
+      "doc": "bhattacharyya2023",
+      "lang": "zh",
+      "source": "pmc_oa_fulltext",
+      "articleHash": "883f309f01057ca3d5f02fc7eb41cd23df20deef428524af58e850f0ff55b4f1",
+      "chars": 13476,
+      "foundInArticle": true,
+      "original": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 5856
+      },
+      "current": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": true,
+        "selected": 6,
+        "sent": 6097
+      }
+    },
+    {
+      "id": "B7",
+      "doc": "bhattacharyya2023",
+      "lang": "zh",
+      "source": "pmc_oa_fulltext",
+      "articleHash": "883f309f01057ca3d5f02fc7eb41cd23df20deef428524af58e850f0ff55b4f1",
+      "chars": 13476,
+      "foundInArticle": true,
+      "original": {
+        "hit": false,
+        "fallback": true,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 6100
+      },
+      "current": {
+        "hit": false,
+        "fallback": true,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 6100
+      }
+    },
+    {
+      "id": "B8",
+      "doc": "bhattacharyya2023",
+      "lang": "zh",
+      "source": "pmc_oa_fulltext",
+      "articleHash": "883f309f01057ca3d5f02fc7eb41cd23df20deef428524af58e850f0ff55b4f1",
+      "chars": 13476,
+      "foundInArticle": true,
+      "original": {
+        "hit": false,
+        "fallback": true,
+        "supplemented": false,
+        "selected": 6,
+        "sent": 6100
+      },
+      "current": {
+        "hit": true,
+        "fallback": false,
+        "supplemented": true,
+        "selected": 6,
+        "sent": 5825
+      }
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ClaimResult } from "@/lib/claims/types";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { parseReferenceList } from "@/lib/verify/extract";
@@ -52,11 +53,19 @@ describe("MCP over Streamable HTTP", () => {
   });
 
   it("rate-limits check_claim per caller across requests", async () => {
-    calls.claim.mockResolvedValue({ status: "complete", verdict: "supported", explanation: "ok", citations: [], source: null, warnings: [], model: "m" });
+    calls.claim.mockImplementation(async ({ claim }: { claim: string }): Promise<ClaimResult> => ({
+      status: "complete", claim, verdict: "supported", explanation: "ok",
+      citations: [{ sourceId: "source-1", chunkId: "source-1-c1", quote: "材料", start: 0, end: 2 }],
+      chunks: [{ sourceId: "source-1", id: "source-1-c1", text: "材料", start: 0, end: 2, score: 1 }],
+      source: { id: "source-1", kind: "user_provided", label: "自备材料", scope: "user_provided_text",
+        totalChars: 2, retrievedAt: "2026-01-01T00:00:00Z" }, warnings: [], model: "m",
+      coverage: { scope: "user_provided_text", retrievedChunks: 1, totalChunks: 1, retrievedChars: 2, method: "all-chunks" },
+    }));
     const client = await connect("same-caller");
     const outcomes = [];
     for (let i = 0; i < 7; i++) outcomes.push(await client.callTool({ name: "check_claim", arguments: { claim: `论断 ${i}`, evidence_text: "材料" } }));
     expect(outcomes.slice(0, 6).every((r) => !r.isError)).toBe(true);
+    expect(outcomes[0].structuredContent).toMatchObject({ coverage: { retrievedChunks: 1, totalChunks: 1 } });
     expect(outcomes[6].isError).toBe(true);
     expect(JSON.stringify(outcomes[6].content)).toContain("每分钟最多 6 次");
     await client.close();

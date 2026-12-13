@@ -1,0 +1,146 @@
+[
+  {
+    "id": "newset-01",
+    "text": "周日，社区修补铺在入口发放当日有效的入场卡，每人限领一张，卡片不得转借。居民每使用一次缝补台就记一人次，当天该台共记录120人次。按卡号分别去重后，进店的80名居民中有52人使用过缝补台，有41人使用过熨烫台。两处台位均可重复使用，进店后也可以不使用任何台位。店内还陈列着各色布样，供居民自由翻看。闭店时，店员只保存了各台的汇总数字，未保留逐人使用记录。",
+    "cases": [
+      {
+        "claim": "At least 13 residents used both stations on Sunday.",
+        "expected": "supported",
+        "anchor": "进店的80名居民中有52人使用过缝补台，有41人使用过熨烫台。",
+        "why": "同一总体的交集下界为52+41−80=13，故至少13人。"
+      },
+      {
+        "claim": "More than 41 residents used both stations on Sunday.",
+        "expected": "contradicted",
+        "anchor": "进店的80名居民中有52人使用过缝补台，有41人使用过熨烫台。",
+        "why": "交集人数至多为min(52,41)=41，严格大于41不可能。"
+      },
+      {
+        "claim": "More than half of the 80 residents who entered the shop on Sunday used both stations.",
+        "expected": "insufficient_evidence",
+        "anchor": "进店的80名居民中有52人使用过缝补台，有41人使用过熨烫台。两处台位均可重复使用，进店后也可以不使用任何台位。",
+        "why": "交集可为13人，此时并集80人。交集也可为41人，此时并集52人，另28人均未使用。两种情况分别不满足和满足超过40人的要求。"
+      },
+      {
+        "claim": "当天缝补台记录的120人次中，至少一半是居民当天首次使用该台。",
+        "expected": "contradicted",
+        "anchor": "居民每使用一次缝补台就记一人次，当天该台共记录120人次。按卡号分别去重后，进店的80名居民中有52人使用过缝补台",
+        "why": "每位使用者恰好贡献一次首次使用记录，故共有52次，少于120÷2=60次。"
+      },
+      {
+        "claim": "Exactly 65% of the distinct residents who entered the shop on Sunday used the mending station.",
+        "expected": "supported",
+        "anchor": "按卡号分别去重后，进店的80名居民中有52人使用过缝补台",
+        "why": "分母为80名不同居民，52÷80=65%。120是使用人次，不能作此处的居民人数分母。"
+      }
+    ]
+  },
+  {
+    "id": "newset-02",
+    "text": "On Saturday, two neighborhood garden clubs held seed swaps at different hours. Each event had 60 distinct visitors. Anyone could attend both events, and taking seeds was optional. At Brook, 46 visitors took basil seeds and 38 took dill seeds. At Hill, 39 visitors took dill seeds. Brook distributed 92 packets of basil seeds with no limit per person. Each club counted a visitor only once per seed variety, regardless of the number of packets taken. The clubs did not compare their attendance lists.",
+    "cases": [
+      {
+        "claim": "至少有25名访客既在Brook领取了罗勒种子，又在Hill领取了莳萝种子。",
+        "expected": "insufficient_evidence",
+        "anchor": "Each event had 60 distinct visitors. Anyone could attend both events, and taking seeds was optional. At Brook, 46 visitors took basil seeds and 38 took dill seeds. At Hill, 39 visitors took dill seeds.",
+        "why": "两场各有60人，未给出共同总体为60人。两场访客完全不同可使交集为0，Hill的39名领取者全部属于Brook的46名领取者则交集为39。不能用46+39−60推出25。"
+      },
+      {
+        "claim": "在Brook既领取罗勒种子又领取莳萝种子的访客最多有23人。",
+        "expected": "contradicted",
+        "anchor": "Each event had 60 distinct visitors. Anyone could attend both events, and taking seeds was optional. At Brook, 46 visitors took basil seeds and 38 took dill seeds.",
+        "why": "Brook内部交集至少为46+38−60=24人，与最多23人矛盾。"
+      },
+      {
+        "claim": "在Brook领取罗勒种子的访客中，超过一半也在该场领取了莳萝种子。",
+        "expected": "supported",
+        "anchor": "Each event had 60 distinct visitors. Anyone could attend both events, and taking seeds was optional. At Brook, 46 visitors took basil seeds and 38 took dill seeds.",
+        "why": "交集至少24人，罗勒领取者的一半为46÷2=23人。24>23，严格超过一半。"
+      },
+      {
+        "claim": "Every visitor who took basil seeds at Brook received exactly two packets of basil seeds.",
+        "expected": "insufficient_evidence",
+        "anchor": "At Brook, 46 visitors took basil seeds and 38 took dill seeds. At Hill, 39 visitors took dill seeds. Brook distributed 92 packets of basil seeds with no limit per person.",
+        "why": "92÷46=2仅为均值。46人各领2包可行，44人各领2包、另两人分别领1包和3包也合计92包。"
+      },
+      {
+        "claim": "至少有7名在Brook领取罗勒种子的访客没有在Hill领取莳萝种子。",
+        "expected": "supported",
+        "anchor": "At Brook, 46 visitors took basil seeds and 38 took dill seeds. At Hill, 39 visitors took dill seeds.",
+        "why": "跨场交集至多39人，因此Brook的46人中至少有46−39=7人不属于Hill的莳萝领取者。此下界不要求两场访客相同。"
+      }
+    ]
+  },
+  {
+    "id": "newset-03",
+    "text": "四月，社区图书馆同时开展了两项为期四周的试验，参加两项试验的是互不重叠的两批读者。书签试验中，90名读者自行选择纸质或电子书签，馆员完全按本人选择发放。纸质组人均每周读完3本书，电子组人均每周读完2本书。灯光试验中，馆员用计算机将64名参加者随机分到暖光组和白光组，每组32人。两个阅览室的开放时段相同。灯光试验只统计每组的到场次数，没有记录阅读量。",
+    "cases": [
+      {
+        "claim": "The library randomly assigned bookmark formats to the 90 readers in the bookmark trial.",
+        "expected": "contradicted",
+        "anchor": "书签试验中，90名读者自行选择纸质或电子书签，馆员完全按本人选择发放。",
+        "why": "书签形式完全由读者自己选择。随机分配发生在另一项灯光试验中。"
+      },
+      {
+        "claim": "Using paper rather than electronic bookmarks caused readers to finish more books per week on average.",
+        "expected": "insufficient_evidence",
+        "anchor": "书签试验中，90名读者自行选择纸质或电子书签，馆员完全按本人选择发放。纸质组人均每周读完3本书，电子组人均每周读完2本书。",
+        "why": "观察差为每人每周1本。原本阅读量较大的读者更偏好纸质书签，也能产生该差异，无法确定书签形式的因果效应。"
+      },
+      {
+        "claim": "The lighting trial used random assignment to determine which lighting condition each participant received.",
+        "expected": "supported",
+        "anchor": "灯光试验中，馆员用计算机将64名参加者随机分到暖光组和白光组，每组32人。",
+        "why": "原文明示64名参加者通过计算机随机分配至两种灯光条件。"
+      },
+      {
+        "claim": "The 64 participants in the lighting trial were randomly sampled from all library readers.",
+        "expected": "insufficient_evidence",
+        "anchor": "灯光试验中，馆员用计算机将64名参加者随机分到暖光组和白光组，每组32人。",
+        "why": "随机分组发生在参加者确定之后。自愿报名和随机抽取均可随后进行随机分组，材料没有说明招募方式。"
+      },
+      {
+        "claim": "灯光试验的白光组人均每周读完2本书。",
+        "expected": "insufficient_evidence",
+        "anchor": "纸质组人均每周读完3本书，电子组人均每周读完2本书。灯光试验中，馆员用计算机将64名参加者随机分到暖光组和白光组，每组32人。两个阅览室的开放时段相同。灯光试验只统计每组的到场次数，没有记录阅读量。",
+        "why": "每周2本属于书签试验的电子组。同期灯光试验未记录阅读量，白光组均值为2本或其他数值均与材料相容。"
+      }
+    ]
+  },
+  {
+    "id": "newset-04",
+    "text": "A neighborhood bakery compared pickup times over two consecutive weeks. All orders were collected on the day they were placed. In week one, 80 of 200 orders were collected before noon. In week two, 96 of 300 orders were collected before noon. The weekly share used all orders that week as its denominator. Every order counted once. A customer could place multiple orders, and the bakery kept no customer identifiers in its weekly report.",
+    "cases": [
+      {
+        "claim": "第二周中午前取走的订单占比较第一周下降了8个百分点。",
+        "expected": "supported",
+        "anchor": "In week one, 80 of 200 orders were collected before noon. In week two, 96 of 300 orders were collected before noon.",
+        "why": "第一周80÷200=40%，第二周96÷300=32%，占比下降40%−32%=8个百分点。"
+      },
+      {
+        "claim": "以第一周的占比为基准，第二周中午前取走的订单占比相对下降了8%。",
+        "expected": "contradicted",
+        "anchor": "In week one, 80 of 200 orders were collected before noon. In week two, 96 of 300 orders were collected before noon.",
+        "why": "相对降幅为(40%−32%)÷40%=20%。8是百分点差值。"
+      },
+      {
+        "claim": "第二周中午前取走的订单数量是第一周的1.2倍。",
+        "expected": "supported",
+        "anchor": "In week one, 80 of 200 orders were collected before noon. In week two, 96 of 300 orders were collected before noon.",
+        "why": "比较订单数量得到96÷80=1.2，尽管对应占比有所下降。"
+      },
+      {
+        "claim": "第二周中午前取走的订单占比是第一周的1.25倍。",
+        "expected": "contradicted",
+        "anchor": "In week one, 80 of 200 orders were collected before noon. In week two, 96 of 300 orders were collected before noon.",
+        "why": "第二周占比除以第一周占比为32%÷40%=0.8。1.25是反方向的比值40%÷32%。"
+      },
+      {
+        "claim": "The number of distinct customers collecting orders before noon increased from week one to week two.",
+        "expected": "insufficient_evidence",
+        "anchor": "In week one, 80 of 200 orders were collected before noon. In week two, 96 of 300 orders were collected before noon. The weekly share used all orders that week as its denominator. Every order counted once. A customer could place multiple orders, and the bakery kept no customer identifiers in its weekly report.",
+        "why": "若每人各取一单，人数从80增至96。若第一周80人各取一单、第二周48人各取两单，人数则下降。订单数无法确定去重顾客人数的变化。"
+      }
+    ]
+  }
+]

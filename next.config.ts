@@ -3,6 +3,8 @@ import type { NextConfig } from "next";
 // 向量模型的运行时（onnxruntime-node）由 @huggingface/transformers 通过 createRequire 动态加载，
 // 并按平台加载原生库且以 CommonJS 方式加载 onnxruntime-common，静态追踪找不到，要点名带上；只带当前平台的原生库
 const ONNX_RUNTIME = [
+  "./src/lib/claims/embedding-worker.mjs",
+  "./node_modules/@huggingface/transformers/dist/transformers.node.mjs",
   "./node_modules/@huggingface/transformers/package.json",
   "./node_modules/.pnpm/@huggingface+transformers@*/node_modules/onnxruntime-node/package.json",
   "./node_modules/.pnpm/@huggingface+transformers@*/node_modules/onnxruntime-node/dist/**/*",

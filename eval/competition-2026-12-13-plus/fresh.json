@@ -1,0 +1,86 @@
+[
+  {
+    "id": "edu-01",
+    "doi": "10.1371/journal.pone.0074061",
+    "claim": "实验一以四道阅读理解题的答对比例计分，二年级学生在标准字号和小字号条件下的平均得分分别为0.87和0.79。",
+    "expected": "supported",
+    "basis": "实验一的方法与结果明确说明四题答对比例的计分方式，并报告标准字号得分0.87、小字号得分0.79。"
+  },
+  {
+    "id": "edu-02",
+    "doi": "10.1371/journal.pone.0074061",
+    "claim": "实验二发现，缩小文本字号会降低五年级学生的阅读理解得分。",
+    "expected": "contradicted",
+    "basis": "摘要及实验二结果显示，缩小字号后五年级学生的阅读理解得分上升，方向与论断相反。"
+  },
+  {
+    "id": "edu-03",
+    "doi": "10.1371/journal.pone.0074061",
+    "claim": "In Experiment 1, increasing line length significantly reduced second graders’ reading comprehension scores and impaired their recall of the passages one week later.",
+    "expected": "partially_supported",
+    "basis": "实验一结果支持加长行长显著降低二年级学生的阅读理解得分，未提供一周后文章回忆表现下降的独立结果。"
+  },
+  {
+    "id": "edu-04",
+    "doi": "10.1371/journal.pone.0315011",
+    "claim": "面向高校学生的 ChatGPT 看法调查采用便利抽样，通过校内系统广告和课堂推广招募年满18岁的学生。",
+    "expected": "supported",
+    "basis": "摘要及方法部分说明便利抽样方式、两种招募渠道和年满18岁的参与条件。"
+  },
+  {
+    "id": "edu-05",
+    "doi": "10.1371/journal.pone.0315011",
+    "claim": "面向高校学生的 ChatGPT 看法调查规定，所有参与者都必须完成整份问卷。",
+    "expected": "contradicted",
+    "basis": "方法部分明确说明参与者无须完成整份问卷，各题实际作答人数也有所不同。"
+  },
+  {
+    "id": "edu-06",
+    "doi": "10.1371/journal.pone.0315011",
+    "claim": "The global survey of attitudes toward ChatGPT included 23,218 higher education students from 109 countries and territories. Students who used ChatGPT weekly outperformed nonusers on a standardized information literacy test.",
+    "expected": "partially_supported",
+    "basis": "摘要及方法部分支持23218名高校学生及109个国家和地区的覆盖范围，未提供每周使用者与非使用者在标准化信息素养测试中的成绩比较结果。"
+  },
+  {
+    "id": "methods-01",
+    "doi": "10.1371/journal.pone.0328041",
+    "claim": "2023/24学年，研究者在四门本科政治学课程中开展了一项涉及近300名学生的随机对照试验，比较AI与人工对简答题的评分和反馈。",
+    "expected": "supported",
+    "basis": "摘要及引言明确说明试验学年、四门本科政治学课程、近300名学生以及评分与反馈的比较设计。"
+  },
+  {
+    "id": "methods-02",
+    "doi": "10.1371/journal.pone.0328041",
+    "claim": "在这项本科政治学课程研究中，每份简答题答案由人工还是AI评阅，均由提交答案的学生自行选择。",
+    "expected": "contradicted",
+    "basis": "引言明确说明简答题答案随机分配给人工或AI评阅，与学生自行选择评阅方式直接矛盾。"
+  },
+  {
+    "id": "methods-03",
+    "doi": "10.1371/journal.pone.0328041",
+    "claim": "The researchers randomly assigned individual short-answer responses to either human or AI graders. In a six-month follow-up survey of study participants, 68% of respondents reported using the feedback to prepare for subsequent exams.",
+    "expected": "partially_supported",
+    "basis": "引言支持以简答题答案为单位随机分配评阅方式。所给资料没有提供六个月后随访调查及68%的反馈使用率这一独立结果的依据。"
+  },
+  {
+    "id": "methods-04",
+    "doi": "10.1371/journal.pone.0250668",
+    "claim": "在这项基于移动平台的经济实验中，实验一有633名大学生至少参加了八种博弈及任务中的一项，实验二符合这一条件的有585人。",
+    "expected": "supported",
+    "basis": "方法部分分别报告实验一和实验二至少参加一项博弈或任务的受试者人数为633人和585人，未将其认定为全部完成者。"
+  },
+  {
+    "id": "methods-05",
+    "doi": "10.1371/journal.pone.0250668",
+    "claim": "研究者于2020年在厦门大学经济学夏令营面向大学生开展的第二次实验采用了线下面对面的组织方式。",
+    "expected": "contradicted",
+    "basis": "方法部分明确区分2019年的线下实验一与2020年的线上实验二，第二次实验的组织方式与论断直接矛盾。"
+  },
+  {
+    "id": "methods-06",
+    "doi": "10.1371/journal.pone.0250668",
+    "claim": "Both experiments involved university students attending Xiamen University's economics summer camp. In Experiment 2, participants who had previously taken a game theory course earned 14% more on average than those who had not.",
+    "expected": "partially_supported",
+    "basis": "方法部分支持两次实验的受试者均为厦门大学经济学夏令营的大学生。所给资料没有提供实验二按博弈论课程修读经历分组的平均收益差异及14%这一独立结果的依据。"
+  }
+]

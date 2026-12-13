@@ -128,6 +128,52 @@ describe("embedding helpers", () => {
     expect(await actual.rankByEmbedding("任意论断", chunks, 3, new AbortController().signal)).toBeNull();
   });
 
+  it("stratifies windows and covers every position once, including the last paragraph", async () => {
+    const { windowOrder } = await vi.importActual<typeof import("../embedding")>("../embedding");
+    for (const n of [0, 1, 3, 8, 9, 17, 59, 240]) {
+      const items = Array.from({ length: n }, (_, i) => ({ ...chunks[0], id: String(i), text: "段".repeat(780) }));
+      const order = windowOrder(items);
+      expect(order).toHaveLength(2 * n);
+      expect(new Set(order.slice(0, n).map(x => x.index)).size).toBe(n);
+      expect(new Set(order.slice(n).map(x => x.index)).size).toBe(n);
+      if (n) expect(order.slice(0, 8).map(x => x.index)).toEqual(expect.arrayContaining([0, n - 1]));
+    }
+  });
+
+  it("returns only scored batches with a partial coverage callback and respects cancellation", async () => {
+    const { scoreWindows } = await vi.importActual<typeof import("../embedding")>("../embedding");
+    const all = Array.from({ length: 49 }, (_, i) => ({ ...chunks[0], id: String(i), start: i, text: String(i) }));
+    const encode = async (texts: string[]) => [Float32Array.of(1), ...texts.map(s => Float32Array.of(Number(s.slice(9)) / 50))];
+    const partial = vi.fn(), signal = new AbortController().signal;
+    const result = await scoreWindows(all, 10, signal, encode, { budgetMs: -1, partial });
+    expect(partial).toHaveBeenCalledWith(8, 8, 49);
+    expect(result).toHaveLength(8);
+    expect(result[0].id).toBe("48");
+    const full = await scoreWindows(all, 4, signal, encode);
+    expect(full.map(c => c.id)).toEqual(["48", "47", "46", "45"]);
+    const ctl = new AbortController();
+    await expect(scoreWindows(all, 5, ctl.signal, async batch => {
+      ctl.abort(); return encode(batch);
+    })).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("does not commit aborted or dimensionally invalid batches, and bounds a partially completed cache", async () => {
+    const { embedWithCache } = await vi.importActual<typeof import("../embedding")>("../embedding");
+    const cache = new Map<string, Float32Array>();
+    const ctl = new AbortController();
+    const model = vi.fn(async (batch: string[]) => {
+      if (batch.includes("row20")) ctl.abort();
+      return { data: new Float32Array(batch.length), dims: [batch.length, 1] };
+    });
+    await expect(embedWithCache(model, Array.from({ length: 32 }, (_, n) => "row" + n), ctl.signal, cache, 4))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(cache.size).toBe(4);
+    const keys = Array.from(cache.keys());
+    await expect(embedWithCache(async () => ({ data: [], dims: [1, 2] }), ["missing"], new AbortController().signal, cache, 4))
+      .rejects.toThrow("维度");
+    expect(Array.from(cache.keys())).toEqual(keys);
+  });
+
   it("snapshots cached vectors before awaiting the model so concurrent FIFO eviction never yields undefined", async () => {
     const { embedWithCache } = await vi.importActual<typeof import("../embedding")>("../embedding");
     const sharedCache = new Map<string, Float32Array>();

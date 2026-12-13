@@ -1,11 +1,22 @@
 import type { ClaimResult, ClaimVerdict } from "./claims/types";
 import { localTime } from "./report-html";
+import { comparisonSummary, type ComparedSource } from "./claims/comparison";
+import { ratioGap, ratioNote } from "./claims/ratio-note";
+import { countNote } from "./claims/count-proof";
+import { overlapExamples } from "./claims/overlap";
 
 export const CLAIM_LABELS: Record<ClaimVerdict, string> = {
   supported: "证据支持",
   partially_supported: "部分支持",
   contradicted: "与证据矛盾",
   insufficient_evidence: "证据不足",
+};
+
+export const METHOD_LABEL: Record<ClaimResult["coverage"]["method"], string> = {
+  "hybrid-v2": "混合检索（含本地向量语义检索）",
+  "hybrid-v1": "混合检索（词面检索与模型辅助）",
+  "bm25-en-zh-v1": "词面检索",
+  "all-chunks": "材料较短，全部片段参与判断",
 };
 
 const safe = (value: string) => value.replace(/\r?\n/g, " ").replace(/[\\`*_{}[\]<>#|]/g, "\\$&");
@@ -34,7 +45,33 @@ function assessmentLines(result: ClaimResult, section: string): string[] {
   if (result.source?.title) lines.push(`文献题名：${safe(result.source.title)}`);
   if (result.source?.authors?.length) lines.push(`来源署名（按原文顺序摘录）：${result.source.authors.map(safe).join("、")}`);
   if (result.source?.scope === "full_text" && result.source.url) lines.push(`全文地址：${safe(result.source.url)}`);
-  const method = { "hybrid-v2": "混合检索（词面 + 向量语义 + 模型扩展检索词 + 模型重排）", "hybrid-v1": "混合检索（词面 + 模型扩展检索词 + 模型重排）", "bm25-en-zh-v1": "词面检索", "all-chunks": "材料较短，全部片段参与判断" }[result.coverage.method];
+  const count = countNote(result);
+  if (count) {
+    lines.push("交集复算 · " + count.min + " – " + count.max);
+    [count.witness.total, count.witness.left, count.witness.right].forEach((term, i) => {
+      lines.push(["总体", "第一组", "第二组"][i] + " " + term.value + " · 引句 " + (count.indexes[i] + 1) + "「" + safe(term.quote) + "」");
+    });
+    lines.push("下界 " + count.lower, "上界 " + count.upper, count.conclusion + count.reminder);
+    const { total, left, right } = count.witness;
+    const examples = overlapExamples(total.value, left.value, right.value, count.comparison, count.target);
+    if (examples) {
+      lines.push("下列分布由汇总数构造，用于检验原论断。实际分布需对照原始记录。");
+      for (const [label, row] of [["满足条件", examples.satisfying], ["不满足条件", examples.violating]] as const) {
+        if (row) lines.push(label + "的例子 · 两组都有 " + row.both + "，仅第一组 " + row.leftOnly +
+          "，仅第二组 " + row.rightOnly + "，两组都无 " + row.neither + "。");
+      }
+    }
+  }
+  const ratio = result.status === "complete" ? ratioNote(result.claim, result.citations) : undefined;
+  const gap = ratioGap(result);
+  if (gap) {
+    lines.push("比例复算 · 论断 " + gap.claimPercent + "%，引句 " + (gap.citationIndex + 1) + "「" +
+      safe(gap.evidenceExpression) + "」为 " + gap.evidencePercent + "%。" + gap.label + "。" + gap.reminder);
+  }
+  if (ratio && ratio.claimExpression !== ratio.evidenceExpression) {
+    lines.push(`比例复算 · 论断「${safe(ratio.claimExpression)}」与引句 ${ratio.citationIndex + 1}「${safe(ratio.evidenceExpression)}」均可化为 ${ratio.reducedFraction}。${ratio.reminder}`);
+  }
+  const method = METHOD_LABEL[result.coverage.method];
   lines.push(`检索覆盖：${result.coverage.retrievedChunks} / ${result.coverage.totalChunks} 个片段，${result.coverage.retrievedChars} 字符${method ? `；${method}` : ""}`);
   if (result.coverage.embedding) lines.push(`向量召回：本机运行 ${safe(result.coverage.embedding)}，不调用外部接口`);
   if (result.coverage.expansion?.length) lines.push(`扩展检索词：${result.coverage.expansion.map(safe).join("、")}`);
@@ -67,5 +104,23 @@ export function buildClaimReport(result: ClaimResult, revision?: ClaimResult): s
     lines.push(...assessmentLines(result, "##"));
   }
   lines.push("模型判断只针对本次提供和召回的证据，不替代对原始全文、研究方法与撤稿状态的人工复核。", "");
+  return lines.join("\n");
+}
+
+export function buildComparisonReport(a: ComparedSource, b: ComparedSource, note: string): string {
+  const summary = comparisonSummary(a, b);
+  if (!summary) throw new Error("两份来源需对同一论断分别完成核查。");
+  const lines = ["# 双来源对读核查单", "", `生成时间：${localTime()}`, `论断：${safe(a.result.claim)}`,
+    "", "## 两份来源如何回应这句话", "", summary.heading, summary.tip];
+  for (const [i, side] of [a, b].entries()) {
+    lines.push(`- 来源 ${i ? "B" : "A"} · ${judgmentLabel(side.result)} · ${claimScopeLabel(side.result)} · ${safe(side.result.source?.title || side.result.source?.label || "")}`);
+  }
+  for (const warning of summary.notes) lines.push(`- ${warning}`);
+  if (note.trim()) lines.push("", "## 人工复核记录", "", `撰写者备注 · ${safe(note.trim())}`);
+  for (const [i, side] of [a, b].entries()) {
+    lines.push("", `## 来源 ${i ? "B" : "A"} · ${judgmentLabel(side.result)}`, "",
+      ...assessmentLines(side.result, "###"));
+  }
+  lines.push("", "两份材料分别核查，未合并为统一结论。请人工核实来源独立性、数据口径与版本。");
   return lines.join("\n");
 }

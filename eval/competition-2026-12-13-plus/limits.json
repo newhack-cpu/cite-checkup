@@ -1,0 +1,98 @@
+[
+  {
+    "id": "limits-01",
+    "text": "风筝节周六上午的96名入场者中，61人参加了风筝印花，54人参加了尾带编织。两项活动均只统计这96人当日上午的参与情况，每项按人去重，两组参加者可能重合。入场者也可以两项都不参加。主办方没有公布同时参加两项活动的人数。",
+    "cases": [
+      {
+        "claim": "At least 19 visitors participated in both kite printing and tail weaving on Saturday morning.",
+        "expected": "supported",
+        "anchor": "风筝节周六上午的96名入场者中，61人参加了风筝印花，54人参加了尾带编织。两项活动均只统计这96人当日上午的参与情况，每项按人去重，两组参加者可能重合。",
+        "basis": "参加至少一项的人数至多为96，故两项都参加的人数至少为61+54−96=19。"
+      },
+      {
+        "claim": "At least 43 visitors participated in kite printing but did not participate in tail weaving on Saturday morning.",
+        "expected": "contradicted",
+        "anchor": "风筝节周六上午的96名入场者中，61人参加了风筝印花，54人参加了尾带编织。两项活动均只统计这96人当日上午的参与情况，每项按人去重，两组参加者可能重合。",
+        "basis": "未参加尾带编织的入场者共96−54=42人，仅参加印花的人数至多为42，达不到43。"
+      },
+      {
+        "claim": "Exactly 27 visitors participated in both activities on Saturday morning.",
+        "expected": "insufficient_evidence",
+        "anchor": "风筝节周六上午的96名入场者中，61人参加了风筝印花，54人参加了尾带编织。两项活动均只统计这96人当日上午的参与情况，每项按人去重，两组参加者可能重合。入场者也可以两项都不参加。主办方没有公布同时参加两项活动的人数。",
+        "basis": "交集可以是19至54之间的整数。交集为27时并集为61+54−27=88人，为28时并集为87人，两种情况均符合原文，无法确定恰为27人。"
+      }
+    ]
+  },
+  {
+    "id": "limits-02",
+    "text": "At a neighborhood tool library, the same 250 members each selected one pickup method in April and one in May. The only options were locker pickup and staffed counter pickup. Exactly 32% of the 250 members chose a locker in April, compared with exactly 44% of those same 250 members in May. The library retained monthly totals without linking individual choices across months.",
+    "cases": [
+      {
+        "claim": "5月选择自提柜取件的会员中，恰有40人在4月选择了人工柜台取件。",
+        "expected": "insufficient_evidence",
+        "anchor": "At a neighborhood tool library, the same 250 members each selected one pickup method in April and one in May. The only options were locker pickup and staffed counter pickup. Exactly 32% of the 250 members chose a locker in April, compared with exactly 44% of those same 250 members in May. The library retained monthly totals without linking individual choices across months.",
+        "basis": "4月和5月选择自提柜的分别为250×32%=80人和250×44%=110人。两月都选自提柜的若为70人，则由柜台转入的有40人；若为80人，则转入的有30人。两种安排均符合月度总数。"
+      },
+      {
+        "claim": "从4月到5月，选择自提柜取件的会员占比上升了12个百分点。",
+        "expected": "supported",
+        "anchor": "Exactly 32% of the 250 members chose a locker in April, compared with exactly 44% of those same 250 members in May.",
+        "basis": "两月采用相同的250人作为分母，占比之差为44%−32%=12个百分点。"
+      },
+      {
+        "claim": "以4月选择自提柜取件的会员占比为基准，5月该占比的相对增幅为12%。",
+        "expected": "contradicted",
+        "anchor": "Exactly 32% of the 250 members chose a locker in April, compared with exactly 44% of those same 250 members in May.",
+        "basis": "以4月占比为基准，相对增幅为(44%−32%)÷32%=37.5%，与12%的论断冲突。"
+      }
+    ]
+  },
+  {
+    "id": "limits-03",
+    "text": "街角广场改造投票只设增设树荫座椅和增设露天棋桌两个选项。东、西两个片区的居民只能在自己所属的片区投票，有投票资格者可以不投，投票者每人只选一项。东片区有150人投票，其中恰好48%选择了增设树荫座椅。西片区有90人投票，其中恰好60%选择了增设树荫座椅。两个片区均未公布有投票资格的居民总数。",
+    "cases": [
+      {
+        "claim": "Exactly 54% of all voters across the two districts chose additional shaded seating.",
+        "expected": "contradicted",
+        "anchor": "东片区有150人投票，其中恰好48%选择了增设树荫座椅。西片区有90人投票，其中恰好60%选择了增设树荫座椅。",
+        "basis": "两片区选择座椅的分别为150×48%=72人和90×60%=54人。合并占比为(72+54)÷(150+90)=52.5%。直接平均两个不同分母的比例得到54%，与实际合并占比冲突。"
+      },
+      {
+        "claim": "At least 40% of all eligible residents in the east district voted for additional shaded seating.",
+        "expected": "insufficient_evidence",
+        "anchor": "街角广场改造投票只设增设树荫座椅和增设露天棋桌两个选项。东、西两个片区的居民只能在自己所属的片区投票，有投票资格者可以不投，投票者每人只选一项。东片区有150人投票，其中恰好48%选择了增设树荫座椅。西片区有90人投票，其中恰好60%选择了增设树荫座椅。两个片区均未公布有投票资格的居民总数。",
+        "basis": "东片区选择座椅的有150×48%=72人。若有资格者共180人，占比为40%；若共200人，占比为36%。允许弃权且资格人数未知，无法确定是否达到40%。"
+      },
+      {
+        "claim": "The east district had 18 more voters choosing additional shaded seating than the west district.",
+        "expected": "supported",
+        "anchor": "东片区有150人投票，其中恰好48%选择了增设树荫座椅。西片区有90人投票，其中恰好60%选择了增设树荫座椅。",
+        "basis": "东片区选择座椅的有150×48%=72人，西片区有90×60%=54人，东片区多72−54=18人。"
+      }
+    ]
+  },
+  {
+    "id": "limits-04",
+    "text": "During a single open night at a public observatory, the Moon station recorded 84 visits and the Saturn station recorded 63 visits. Each visitor could use either or both stations, with a limit of two visits per person per station that night. Every visit counted separately, including return visits. The two stations kept only their own visit totals and recorded no visitor identities.",
+    "cases": [
+      {
+        "claim": "当晚到访土星观测点的独立访客至少有32人。",
+        "expected": "supported",
+        "anchor": "During a single open night at a public observatory, the Moon station recorded 84 visits and the Saturn station recorded 63 visits. Each visitor could use either or both stations, with a limit of two visits per person per station that night.",
+        "basis": "每人在土星观测点最多贡献2人次。31人最多贡献62人次，故63人次至少需要向上取整(63÷2)=32名独立访客。"
+      },
+      {
+        "claim": "当晚至少有一名访客既到过月球观测点，又到过土星观测点。",
+        "expected": "insufficient_evidence",
+        "anchor": "During a single open night at a public observatory, the Moon station recorded 84 visits and the Saturn station recorded 63 visits. Each visitor could use either or both stations, with a limit of two visits per person per station that night. Every visit counted separately, including return visits. The two stations kept only their own visit totals and recorded no visitor identities.",
+        "basis": "月球观测点84人各去一次、土星观测点另63人各去一次时，交集为0。若土星观测点的63人均来自前述84人且每人各去一次，交集为63。两种情况的人次记录完全相同，原文未给出全场独立访客总数或跨点身份记录。"
+      },
+      {
+        "claim": "当晚有43名不同的访客各到访了月球观测点两次。",
+        "expected": "contradicted",
+        "anchor": "During a single open night at a public observatory, the Moon station recorded 84 visits and the Saturn station recorded 63 visits.",
+        "basis": "43名不同访客各到访两次至少产生43×2=86人次，超过月球观测点当晚记录的全部84人次。"
+      }
+    ]
+  }
+]

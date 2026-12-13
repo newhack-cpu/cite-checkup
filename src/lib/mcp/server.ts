@@ -8,11 +8,38 @@ import { MAX_CHECK_CHARS, MAX_CHECK_REFS } from "../check-request";
 import { checkClaim, getClaimStatus } from "../claims";
 import { createClaimLimits } from "../claims/limits";
 import { ClaimRequestError, MAX_CLAIM_CHARS, MAX_EVIDENCE_CHARS, validateClaimInput } from "../claims/request";
-import type { ClaimInput, ClaimProgressEvent } from "../claims/types";
+import type { ClaimInput, ClaimProgressEvent, ClaimResult } from "../claims/types";
+import { countNote } from "../claims/count-proof";
+import { ratioNote, ratioGap } from "../claims/ratio-note";
+import { matchesEvidence } from "../claims/provenance";
 import { VERDICT_META } from "../verdict-meta";
 import { parseReferenceList } from "../verify/extract";
 import { VERDICTS, type RefResult, type Verdict } from "../verify/types";
 import { verifyAll } from "../verify/verify";
+
+/** Optional arithmetic only. Do not treat matching numbers as a new verdict.
+ * citationNumbers are one-based and match the numbered quotes in text output. */
+function calculationFor(input: ClaimInput, result: ClaimResult) {
+  if (!matchesEvidence(input, result)) return;
+  const count = countNote(result);
+  if (count) return {
+    kind: "overlap" as const,
+    formula: count.lower + "，" + count.upper + "。" + count.conclusion,
+    citationNumbers: [...new Set(count.indexes.map(i => i + 1))], caveat: count.reminder,
+  };
+  const gap = ratioGap(result);
+  if (gap) return {
+    kind: "percentage_points" as const,
+    formula: "论断 " + gap.claimPercent + "%，引句 " + gap.evidencePercent + "%。" + gap.label,
+    citationNumbers: [gap.citationIndex + 1], caveat: gap.reminder,
+  };
+  const ratio = ratioNote(result.claim, result.citations);
+  if (ratio && ratio.claimExpression !== ratio.evidenceExpression) return {
+    kind: "equivalent_ratio" as const,
+    formula: ratio.claimFraction + " = " + ratio.evidenceFraction + " = " + ratio.reducedFraction,
+    citationNumbers: [ratio.citationIndex + 1], caveat: ratio.reminder,
+  };
+}
 
 const referenceResult = z.object({
   index: z.number().int(),
@@ -168,13 +195,14 @@ export function createCiteCheckupServer(options: ServerOptions = {}): McpServer 
     title: "核查论断证据",
     description:
       "Assess whether ONE claim from a manuscript is supported by ONE specific source: a DOI, or source text you provide. For a DOI " +
-      "it reads the open-access full text from Europe PMC, PLOS (JATS), or arXiv when available, otherwise the Crossref/OpenAlex abstract; " +
+      "it reads the open-access full text from Europe PMC, PMC Open Access, PLOS (JATS), or arXiv when available, otherwise the Crossref/OpenAlex abstract; " +
       "source.scope in the result says which was used. Short material is searched with BM25; long material with BM25 plus " +
       "model-expanded Chinese/English query terms plus local multilingual embedding recall (when the embedding model is installed), " +
       "merged by reciprocal rank fusion and reranked by the model to 6 passages. " +
       "The configured language model then returns supported, partially_supported, contradicted or insufficient_evidence, and every quotation is verified " +
       "verbatim against the retrieved passages. Only the retrieved passages are judged, not the whole paper; it does not establish " +
-      "scientific truth. Provide exactly one of doi or evidence_text. The explanation is in Simplified Chinese.",
+      "scientific truth. Optional calculation.citationNumbers refer to one-based positions in citations. " +
+      "Arithmetic does not establish common scope. Provide exactly one of doi or evidence_text. The explanation is in Simplified Chinese.",
     inputSchema: {
       claim: z.string().min(1).max(MAX_CLAIM_CHARS).describe("One claim sentence from the manuscript."),
       doi: z.string().max(2_048).optional().describe("DOI or doi.org link of the cited work; its open-access full text is used when available, otherwise its abstract."),
@@ -186,6 +214,11 @@ export function createCiteCheckupServer(options: ServerOptions = {}): McpServer 
       verdict: z.enum(["supported", "partially_supported", "contradicted", "insufficient_evidence"]).nullable(),
       explanation: z.string(),
       citations: z.array(z.object({ quote: z.string(), start: z.number().int(), end: z.number().int() })),
+      calculation: z.object({
+        kind: z.enum(["equivalent_ratio", "percentage_points", "overlap"]),
+        formula: z.string(), citationNumbers: z.array(z.number().int().positive()), caveat: z.string(),
+      }).optional(),
+      coverage: z.object({ retrievedChunks: z.number().int(), totalChunks: z.number().int() }),
       source: z.object({ kind: z.string(), label: z.string(), title: z.string().optional(), doi: z.string().optional(), scope: z.string() }).nullable(),
       warnings: z.array(z.string()),
       model: z.string().nullable(),
@@ -227,8 +260,11 @@ export function createCiteCheckupServer(options: ServerOptions = {}): McpServer 
         };
     try {
       const result = await checkClaim(input, { signal, onProgress });
+      const calculation = calculationFor(input, result);
       const structured = {
         status: result.status, verdict: result.verdict, explanation: result.explanation,
+        coverage: { retrievedChunks: result.coverage.retrievedChunks, totalChunks: result.coverage.totalChunks },
+        ...(calculation && { calculation }),
         citations: result.citations.map(({ quote, start, end }) => ({ quote, start, end })),
         source: result.source ? { kind: result.source.kind, label: result.source.label, title: result.source.title, doi: result.source.doi, scope: result.source.scope } : null,
         warnings: result.warnings, model: result.model,
@@ -237,7 +273,10 @@ export function createCiteCheckupServer(options: ServerOptions = {}): McpServer 
         return { isError: true, content: [{ type: "text", text: result.explanation || "论断证据核查未完成。" }], structuredContent: structured };
       }
       const quotes = result.citations.map((c, i) => `  ${i + 1}. “${c.quote}”`);
-      const text = [`判断：${result.verdict}`, result.explanation, ...(quotes.length ? ["原文引句：", ...quotes] : []), `范围：${result.source?.label ?? ""}`, ...result.warnings.map((w) => `注意：${w}`)].join("\n");
+      const math = calculation ? ["复算 · " + calculation.formula + "（引句 " + calculation.citationNumbers.join("、") + "）", calculation.caveat] : [];
+      const text = [`判断：${result.verdict}`, result.explanation, ...(quotes.length ? ["原文引句：", ...quotes] : []), ...math,
+        `范围：${result.source?.label ?? ""}，已核查 ${result.coverage.retrievedChunks}/${result.coverage.totalChunks} 个片段`,
+        ...result.warnings.map((w) => `注意：${w}`)].join("\n");
       return { content: [{ type: "text", text }], structuredContent: structured };
     } catch (error) {
       signal.throwIfAborted();

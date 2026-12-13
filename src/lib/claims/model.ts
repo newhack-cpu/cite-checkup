@@ -4,9 +4,13 @@ import { ClaimError } from "./errors";
 import { readBoundedJson, retryableTransport, withDeadline } from "./io";
 import { completionArguments, continuationBoundaries, coordinatedItemBoundaries, JudgmentValidationError, RatioReviewRequired, researchActionBoundaries, validateJudgment, validatePartialReview, type MissingPartReview } from "./judge";
 import { equivalentRatio } from "./quantity";
+import { arithmeticInstruction, countingTool, disputedPopulation, extractionInstruction, marginalBounds, needsCountReview, populationCheck, selfConflict, unpackForClaim, verifiedCounts } from "./numeric-review";
+import { countProof } from "./count-proof";
+import { derivationGuide, derivationTask, deriveFinding, prepareDerivation } from "./derived";
+import { auditCountSystem, auditCountTool, checkCountPremises } from "./count-audit";
 import { MAX_CLAIM_CHARS, MAX_EVIDENCE_CHARS, record } from "./request";
 import { MAX_RETRIEVED_CHUNKS } from "./retrieval";
-import { supportReviewFocus, SUPPORT_REVIEW_SYSTEM, supportRelations, validateSupportReview } from "./support-review";
+import { checkCaptionScope, statisticCaptions, supportReviewFocus, SUPPORT_REVIEW_SYSTEM, supportRelations, timedPurpose, validateSupportReview } from "./support-review";
 import type { CitationContext, ClaimServiceStatus, ClaimSource, EvidenceChunk } from "./types";
 
 /** AI 提供方配置（DeepSeek 默认，支持 Gemini OpenAI 兼容故障转移）；检索辅助与判断共用 */
@@ -73,7 +77,7 @@ function methodExample(claim: string) {
   }
 }
 
-export async function judgeRetrievedEvidence(claim: string, source: ClaimSource, chunks: EvidenceChunk[], parent?: AbortSignal, stage: "initial" | "review_partial" | MissingPartReview = "initial", citationContext?: CitationContext) {
+export async function judgeRetrievedEvidence(claim: string, source: ClaimSource, chunks: EvidenceChunk[], parent?: AbortSignal, stage: "initial" | "review_partial" | MissingPartReview = "initial", citationContext?: CitationContext, onCountAudit?: () => void) {
   const config = configuration();
   if (!config.apiKey || !config.endpoint) throw new ClaimError("CONFIGURATION", `${config.provider} 尚未正确配置，论断证据核查未完成`);
   if (!chunks.length || chunks.length > MAX_RETRIEVED_CHUNKS || chunks.some((chunk) => chunk.text.length > 1_200)) throw new ClaimError("INVALID_MODEL_RESPONSE", "可用证据片段不符合核查要求");
@@ -116,8 +120,23 @@ export async function judgeRetrievedEvidence(claim: string, source: ClaimSource,
   const rateHint = /\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten) out of (?:\d+|two|three|four|five|six|seven|eight|nine|ten|hundred)\b/i.test(claim)
     ? "\nIdentify whether the sentence reports a rate for the entire evaluation or counts a specific group. For a rate, compare by cross multiplication, including a total derived from exhaustive disjoint strata. If an exact rate agrees and the scope is identical, support it. A reduced ratio alone is not an assertion about small groups. If the statement says each batch, a specific sample of N, or restricts a subgroup, require that specific evidence."
     : "";
-  const initialInstruction = SYSTEM + rateHint + (subsetCount ? "\n" + SUBSET_COUNTS : "") + attribution;
-  const user = JSON.stringify({
+  const derivation = !citationContext ? derivationTask(claim) : undefined;
+  const math = arithmeticInstruction(claim) + derivationGuide(derivation);
+  const scopeHint = /第[一二三四五六七八九十\d]+[轮期场批组次]|(?:first|second|third|fourth) (?:round|trial|wave|phase|session)/iu.test(claim)
+    ? "\nCopy the source words identifying the requested round, trial, phase or group in a citation as well as the observed result, even when they are in adjacent sentences. If the claim identifies a population, also cite the sentence that links this population to the specific trial, as a separate verbatim quote when necessary. A protocol explicitly common to multiple arms can establish their shared design. Never transfer an outcome across trials or use an aggregate result as a subgroup result." : "";
+  const captions = statisticCaptions(claim, chunks);
+  const captionHint = captions.length ? "\nThe optional statisticCaptions list points to literal titles in retrievedEvidence, not additional sources. Check the same experiment, group, measure and figure/table reference before using any title. A title from a different experiment cannot establish this one. If the results provide the measurements but only the corresponding caption names the statistic, cite BOTH passages separately. In a review, copy the caption wording naming the statistic into statisticEvidence when requested. Never infer a value from a chart not present in the evidence." : "";
+  const parameterHint = timedPurpose(claim)
+    ? "\nFor a timed procedure, cite the exact duration and the operational description establishing what it was used for. Link both to the same event or protocol; distinguish duration per event from onset, delay and total time." : "";
+  const initialInstruction = SYSTEM + rateHint + (subsetCount ? "\n" + SUBSET_COUNTS : "") + attribution + math + scopeHint + captionHint + parameterHint;
+  const params = initialTool.function.parameters;
+  // Keep the final field an array. Some tool providers have truncated payloads
+  // after a leading array. A repair always gets the original, verdict-first schema.
+  const numericalTool = { ...initialTool, function: { ...initialTool.function,
+    parameters: { ...params, required: ["explanation", "verdict", "citations"],
+      properties: { explanation: params.properties.explanation, verdict: params.properties.verdict, citations } },
+  } };
+  const evidence = {
     claim,
     ...(citationContext
       ? {
@@ -134,25 +153,53 @@ export async function judgeRetrievedEvidence(claim: string, source: ClaimSource,
         : {}),
     source: { id: source.id, kind: source.kind, scope: source.scope, title: source.title, ...(authors?.length && { authors }) },
     retrievedEvidence: chunks.map(({ id, sourceId, text }) => ({ chunkId: id, sourceId, text })),
+    ...(captions.length && { statisticCaptions: captions.slice(0, 6).map(({chunkId, literal}) => ({chunkId, literal})) }),
     ...(ratio && { arithmeticOnly: { ...ratio, meaning: "These fractions are exactly equal. Determine separately what each measures and what other conditions the source establishes." } }),
-  });
+  };
+  const user = JSON.stringify(evidence);
   if (stage === "initial") {
     return withDeadline(async (signal) => {
+      let counts: ReturnType<typeof verifiedCounts>;
+      let marginal: ReturnType<typeof marginalBounds>;
+      let checkPopulation = false;
+      let extracted: unknown;
+      if (!derivation && needsCountReview(claim, chunks)) {
+        try {
+          const operands = unpackForClaim(claim, await withDeadline(s => requestJudgment(config, countingTool(claim), extractionInstruction(claim), user, s, false), signal, 8_000));
+          counts = verifiedCounts(claim, operands, chunks);
+          extracted = operands;
+          if (!counts) marginal = marginalBounds(claim, operands, chunks);
+          checkPopulation = disputedPopulation(operands) && marginal?.quantity !== "A excluding B";
+        } catch {
+          // A failed optional extraction cannot supply a number. Keep the ordinary
+          // judgment path available, except for caller cancellation/deadline.
+          signal.throwIfAborted();
+        }
+      }
+      const instructionForClaim = initialInstruction + (checkPopulation ? populationCheck : "");
+      const question = counts ? JSON.stringify({ ...evidence, conditionalBounds: {
+        operands: counts.witness, min: counts.min, max: counts.max,
+        comparison: counts.comparison, target: counts.target,
+      } }) : marginal ? JSON.stringify({ ...evidence, conditionalBounds: marginal }) : user;
       let judgment;
       let resubmitted = false;
       try {
-        const args = await requestJudgment(config, initialTool, initialInstruction, user, signal);
+        const args = math
+          ? await requestJudgment(config, numericalTool, instructionForClaim + "\nStart with a concise calculation using the evidence in the explanation field, then verdict and finally the citations array.", question, signal)
+          : await requestJudgment(config, initialTool, instructionForClaim, question, signal);
         judgment = validateJudgment(args, chunks, claim);
       } catch (error) {
         if (!(error instanceof JudgmentValidationError) || !["argument_json", "missing_verdict", "missing_citations"].includes(error.reason)) throw error;
         // A complete tool envelope had unreadable JSON or omitted a required field. Reassess from the
         // original evidence once; never infer a verdict from prose or feed invalid output back.
         resubmitted = true;
-        const instruction = initialInstruction + "\nYour previous submission was incomplete. Reassess from the supplied evidence. Start the JSON object with the required string field verdict. The only other fields are explanation (a string) and citations (an array of objects with sourceId, chunkId and quote). Use the field names verbatim and valid JSON string escaping.";
-        const args = await withDeadline(repairSignal => requestJudgment(config, initialTool, instruction, user, repairSignal, false), signal, 12_000);
+        const instruction = instructionForClaim + "\nYour previous submission was incomplete. Reassess from the supplied evidence. Start the JSON object with the required string field verdict. The only other fields are explanation (a string) and citations (an array of objects with sourceId, chunkId and quote). Use the field names verbatim and valid JSON string escaping.";
+        const args = await withDeadline(repairSignal => requestJudgment(config, initialTool, instruction, question, repairSignal, false), signal, 12_000);
         judgment = validateJudgment(args, chunks, claim);
       }
-      const focus = supportReviewFocus(claim, judgment);
+      const focus = supportReviewFocus(claim, judgment) ??
+        (selfConflict(judgment.verdict, judgment.explanation) || (checkPopulation && judgment.verdict === "supported")
+          ? { unnamedStatistics: [] } : undefined);
       if (focus) {
         // Share one follow-up allowance with format repair. Do not release suspect support
         // on an invalid or timed-out review, or send the previous model's conclusion as evidence.
@@ -161,18 +208,76 @@ export async function judgeRetrievedEvidence(claim: string, source: ClaimSource,
         const measure = checkStatistic ? { statisticEvidence: { type: "string", maxLength: 1200,
           description: "First copy the exact source words specifying the named statistic (or providing its definition or all inputs for calculating it). Use an empty string if it is not identifiable; naming the outcome or comparing results does not specify a statistic." } } : {};
         const tool = { type: "function", function: { name: "review_support", description: "Align the claim and cited measurement and report their evidence relation.",
-          parameters: { type: "object", additionalProperties: false, required: [...Object.keys(measure), "sameQuestion", "relation", "explanation", "citations"],
-            properties: { ...measure, sameQuestion: { type: "boolean" }, relation: { type: "string", enum: supportRelations },
-              explanation: { type: "string", maxLength: 2_000 }, citations } } } };
+          parameters: { type: "object", additionalProperties: false, required: [...Object.keys(measure), "explanation", "sameQuestion", "relation", "citations"],
+            properties: { ...measure, explanation: { type: "string", maxLength: 2_000 },
+              sameQuestion: { type: "boolean" }, relation: { type: "string", enum: supportRelations }, citations } } } };
         const instruction = checkStatistic ? SUPPORT_REVIEW_SYSTEM + "\nBegin with statisticEvidence. Check the following statistic(s) required by the claim: " +
           focus.unnamedStatistics.join(", ") + ". If the passage does not specify them and does not provide their definitions or the underlying inputs, return an empty string. In that case a lone assertion about that statistic has relation missing_or_incomparable and sameQuestion false. Include any nonempty statisticEvidence verbatim inside a citation." : SUPPORT_REVIEW_SYSTEM;
-        const args = await withDeadline(s => requestJudgment(config, tool, instruction + attribution, user, s, false), signal, 15_000);
+        const reviewInstructions = instruction + attribution + math + scopeHint + captionHint + parameterHint + (checkPopulation ? populationCheck : "") +
+          "\nGive a concise explanation of the evidence before choosing sameQuestion and relation. Return the citations array last.";
+        const args = await withDeadline(s => requestJudgment(config, tool, reviewInstructions, user, s, false), signal, 15_000);
         const audited = validateSupportReview(args, chunks, focus.unnamedStatistics);
         // A disputed partial judgment must still go through the existing proposition
         // review before it can be promoted to full support.
         if (judgment.verdict !== "partially_supported" || audited.verdict !== "supported") judgment = audited;
       }
-      return { ...judgment, model: config.model };
+      if (selfConflict(judgment.verdict, judgment.explanation)) {
+        throw new ClaimError("INVALID_MODEL_RESPONSE", "判断和解释不一致，本次核查未完成。请核对原文后重试。");
+      }
+      const quotes = judgment.citations.map(c => c.quote);
+      if (derivation && quotes.length && judgment.verdict !== "partially_supported") {
+        const query = prepareDerivation(derivation, claim, quotes, chunks.map(c => c.text));
+        if (query) {
+          const read = async (name: string, prompt: string) => {
+            const tool = { type: "function", function: { name, description: "Check applicability and identify exact quoted input indexes.",
+              parameters: query.parameters } };
+            const args = await withDeadline(s => requestJudgment(config, tool, query.system + prompt, query.input, s, false), signal, 9_000);
+            return query.choose(args);
+          };
+          let calculated;
+          try {
+            const first = await read("identify_operands", " Identify all requested quantities and check each prerequisite.");
+            // A separate call sees neither the proposed judgment nor the first
+            // selection. Missing numbers or a disputed scope cannot be filled in.
+            if (first) {
+              const second = await read("audit_operands", " Test for hidden changes of denominator, place, time or counting units. Check the prerequisites independently and identify indexes only for the requested operands.");
+              if (second) calculated = deriveFinding(derivation, claim, first, second);
+            }
+          } catch {
+            signal.throwIfAborted();
+          }
+          if (calculated) {
+            if (judgment.verdict !== "insufficient_evidence" && judgment.verdict !== calculated.verdict) {
+              throw new ClaimError("INVALID_MODEL_RESPONSE", "引句中的数字与模型判断冲突，请对照原文核查计数条件。");
+            }
+            judgment = { ...judgment, ...calculated };
+            onCountAudit?.();
+          }
+        }
+      }
+      const proof = counts && countProof(claim, counts.witness, quotes);
+      const candidate = proof || (marginal && marginal.quantity !== "intersection");
+      if (candidate && quotes.length && !citationContext && (judgment.verdict === "insufficient_evidence" ||
+          judgment.verdict === "contradicted" || (judgment.verdict === "supported" && proof?.verdict === "contradicted"))) {
+        let audited;
+        try {
+          // The second extraction sees the assertion and its sources, not the first
+          // reader's numbers, explanation, suggested verdict or computed bounds.
+          const data = JSON.stringify({ claim, quotes, context: chunks.map(c => c.text) });
+          const review = await withDeadline(s => requestJudgment(config, auditCountTool, auditCountSystem, data, s, false), signal, 9_000);
+          audited = checkCountPremises(claim, extracted, quotes, review);
+        } catch {
+          signal.throwIfAborted();
+        }
+        if (audited && (judgment.verdict === "insufficient_evidence" || audited.verdict === judgment.verdict)) {
+          judgment = { ...judgment, ...audited };
+          onCountAudit?.();
+        } else if (audited) {
+          throw new ClaimError("INVALID_MODEL_RESPONSE", "所引数字推算的上下界与模型判断冲突，请核对原文分组后重试。");
+        }
+      }
+      checkCaptionScope(captions, judgment);
+      return { ...judgment, model: config.model, ...(proof?.verdict === judgment.verdict && { overlap: proof.witness }) };
     }, parent, 55_000);
   }
 
@@ -199,16 +304,19 @@ export async function judgeRetrievedEvidence(claim: string, source: ClaimSource,
     },
   };
   return withDeadline(async (signal) => {
-    const instruction = missing ? PARTIAL_REVIEW_SYSTEM + "\nCheck whether the author asserts both that an investigation was actually carried out and a separate result or procedure. An explicitly asserted action can be independently true even if the outcome is absent. A study introduction, condition, attribution or the subject of the lone result is not an independently established action. A stated total with an explicit set of exclusions can establish a count by subtraction if the units and population match; cite all inputs to that inference. A topic or numerical coincidence is insufficient. Use independent_finding only for an assertion that the evidence can address in its own right." : PARTIAL_REVIEW_SYSTEM;
+    const instruction = missing ? PARTIAL_REVIEW_SYSTEM + "\nCheck each independently written sentence, including a population or method explicitly reported as a fact in one sentence and a distinct result in the next. Preserve periods. Check whether the author asserts both that an investigation was actually carried out and a separate result or procedure. An explicitly asserted action can be independently true even if the outcome is absent. A study introduction, condition, attribution or the subject of the lone result is not an independently established action. A stated total with an explicit set of exclusions can establish a count by subtraction if the units and population match; cite all inputs to that inference. A topic or numerical coincidence is insufficient. Use independent_finding only for an assertion that the evidence can address in its own right." : PARTIAL_REVIEW_SYSTEM;
     const continuation = continuationBoundaries(claim).length ? "\nCheck whether the first clause itself asserts an observed fact or measured value. When the author separately states what someone also did, or how that specific reported value was calculated, judge the two assertions separately. Preserve the first observation's exact endpoint, group, conditions and value. A conditional premise, a method name or a number for another endpoint cannot support the first assertion. If a statistic defines the only quantity asserted, do not invent a separate result by dropping that statistic. Keep punctuation and connectives in the verbatim spans." : "";
     const coordinated = coordinatedItemBoundaries(claim).length ? "\nWhen the claim coordinates two distinct items with a correlative structure (such as 'both A and B' or '既…又/也…') under a shared predicate, put each coordinated item in its own verbatim span (keeping the shared subject/predicate on the first span) and judge each item independently against retrievedEvidence using role independent_finding." : "";
-    const reviewed = await requestJudgment(config, reviewTool, instruction + continuation + coordinated + (subsetCount ? "\n" + SUBSET_COUNTS : "") + partialAttribution, user, signal);
+    const reviewed = await requestJudgment(config, reviewTool, instruction + continuation + coordinated + (subsetCount ? "\n" + SUBSET_COUNTS : "") + partialAttribution + captionHint + parameterHint, user, signal);
     try {
-      return { ...validatePartialReview(reviewed, claim, chunks, missing), model: config.model };
+      const result = validatePartialReview(reviewed, claim, chunks, missing);
+      checkCaptionScope(captions, result);
+      return { ...result, model: config.model };
     } catch (error) {
       if (!(error instanceof RatioReviewRequired)) throw error;
       const verified = await withDeadline(s => confirmRatio(config, user, error, s), signal, 12_000);
       if (!verified) throw new ClaimError("INVALID_MODEL_RESPONSE", "数量表达虽可换算，但其测量对象、比较基准或适用条件未获独立确认，本次核查未完成");
+      checkCaptionScope(captions, error.finding);
       return { ...error.finding, model: config.model };
     }
   }, parent, 25_000);

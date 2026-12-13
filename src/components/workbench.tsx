@@ -46,6 +46,7 @@ export function Workbench() {
   const [active, setActive] = useState<TabId>("references");
   const [claimsMounted, setClaimsMounted] = useState(false);
   const [claimHandoff, setClaimHandoff] = useState<ClaimHandoff | null>(null);
+  const [pairRequest, setPairRequest] = useState(0);
   const [mcpOpen, setMcpOpen] = useState(false);
   // 切换过任务之后，新面板淡入；首次加载交给各块自己的入场动画
   const [switched, setSwitched] = useState(false);
@@ -169,10 +170,13 @@ export function Workbench() {
 
       <main id="main-content" ref={mainRef} data-switched={switched ? "" : undefined} className="mx-auto max-w-5xl px-5 pb-20 pt-8 sm:px-8 md:pt-12">
         <div role="tabpanel" id="panel-references" aria-labelledby="tab-references" hidden={active !== "references"}>
-          <Checker active={active === "references"} onCheckClaim={handleCheckClaim} />
+          <Checker active={active === "references"} onCheckClaim={handleCheckClaim} onOpenComparison={() => {
+            setPairRequest(++handoffSeq.current);
+            select("claims");
+          }} />
         </div>
         <div role="tabpanel" id="panel-claims" aria-labelledby="tab-claims" hidden={active !== "claims"}>
-          {claimsMounted && <ClaimChecker handoff={claimHandoff} />}
+          {claimsMounted && <ClaimChecker handoff={claimHandoff} pairRequest={pairRequest} />}
         </div>
       </main>
       {mcpOpen && (

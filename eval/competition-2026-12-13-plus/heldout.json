@@ -1,0 +1,182 @@
+[
+  {
+    "id": "heldout_01",
+    "text": "青桥图书馆在四月试办周末书袋借阅。北馆发出200份问卷，每户一份，收回150份有效答卷。其中90户选择下次到柜台取书，60户选择自助柜，两项只能选一项。馆员另从借阅系统统计，当月北馆实际发出的320个书袋中，有80个由读者从自助柜取走，同一户可以多次借袋。南馆同期也在试办，收到100份有效答卷，其中60户选择自助柜。两馆都在五月的馆讯上刊登了四月的结果。",
+    "cases": [
+      {
+        "claim": "In April, 40% of the households that returned valid questionnaires at the north branch chose a locker for their next pickup.",
+        "expected": "supported",
+        "anchor": "收回150份有效答卷。其中90户选择下次到柜台取书，60户选择自助柜",
+        "why": "北馆有效答卷中选择自助柜的比例为60/150，即40%。"
+      },
+      {
+        "claim": "北馆四月实际发出的书袋中，40%是从自助柜取走的。",
+        "expected": "contradicted",
+        "anchor": "当月北馆实际发出的320个书袋中，有80个由读者从自助柜取走",
+        "why": "实际借出书袋的自助柜取件比例为80/320，即25%。"
+      },
+      {
+        "claim": "Of the 60 north-branch households that selected a locker on the survey, 42 actually used one in April.",
+        "expected": "insufficient_evidence",
+        "anchor": "有80个由读者从自助柜取走，同一户可以多次借袋",
+        "why": "实际取件按书袋计数，无法确定与问卷选择自助柜的家庭有多少重合。"
+      },
+      {
+        "claim": "南馆收到了100份有效答卷，南馆四月共借出260个书袋。",
+        "expected": "partially_supported",
+        "anchor": "南馆同期也在试办，收到100份有效答卷，其中60户选择自助柜",
+        "why": "南馆有效答卷数量明确，南馆实际借出书袋总数未知。"
+      }
+    ]
+  },
+  {
+    "id": "heldout_02",
+    "text": "城西文化馆和河东社区中心各自办了一个名叫“留声”的活动。城西的“留声”收集老街叫卖声，六月三日开始征集，六月二十日截止。工作人员收到48段录音，从中选出16段，七月五日放到馆内听音台。河东的“留声”是明信片朗读会，六月二十日开放报名，七月五日彩排，七月十二日才举行唯一一场公开演出。当天有16名居民登台，共读了24张明信片。两家机构在八月合办了一次活动回顾展。",
+    "cases": [
+      {
+        "claim": "The Hedong community center held its only public performance of Liusheng on July 5.",
+        "expected": "contradicted",
+        "anchor": "七月五日彩排，七月十二日才举行唯一一场公开演出",
+        "why": "河东七月五日进行彩排，唯一一场公开演出在七月十二日。"
+      },
+      {
+        "claim": "城西文化馆入选的16段录音来自16名不同的投稿人。",
+        "expected": "insufficient_evidence",
+        "anchor": "工作人员收到48段录音，从中选出16段",
+        "why": "入选录音的段数明确，每位投稿人的入选段数及投稿人数未知。"
+      },
+      {
+        "claim": "The Chengxi cultural center put 16 recordings on its listening station on July 5, and the August retrospective attracted 300 visitors.",
+        "expected": "partially_supported",
+        "anchor": "工作人员收到48段录音，从中选出16段，七月五日放到馆内听音台",
+        "why": "录音数量和上线日期可核实，八月回顾展的参观人数未知。"
+      },
+      {
+        "claim": "河东“留声”公开演出中，登台居民人数比朗读的明信片张数少8。",
+        "expected": "supported",
+        "anchor": "当天有16名居民登台，共读了24张明信片",
+        "why": "24张明信片与16名居民的数量相差8。"
+      }
+    ]
+  },
+  {
+    "id": "heldout_03",
+    "text": "Maple Court ran a six-week balcony gardening project for residents. Of 72 applicants, 60 joined the project. Each participant chose either a Saturday class or a set of illustrated cards before planting. Everyone received the same pot, soil and three basil seedlings. At the end of week six, all 60 participants brought their pots to the courtyard. Volunteers counted pots with all three plants still alive. In the class group, 18 of 24 pots met that standard. In the card group, 27 of 36 did. The coordinator posted the group totals on the lobby board the following morning.",
+    "cases": [
+      {
+        "claim": "图卡组的36名参与者中，有12人以前种过罗勒。",
+        "expected": "insufficient_evidence",
+        "anchor": "In the card group, 27 of 36 did.",
+        "why": "图卡组总人数和存活达标数量可核实，参与者此前的种植经历未知。"
+      },
+      {
+        "claim": "All 60 participants brought their pots to the courtyard at the end of week six, and 40 participants kept a daily watering log.",
+        "expected": "partially_supported",
+        "anchor": "At the end of week six, all 60 participants brought their pots to the courtyard.",
+        "why": "全员带盆到场有明确记录，填写每日浇水日志的人数未知。"
+      },
+      {
+        "claim": "第六周末，上课组和图卡组各有75%的花盆中三株罗勒全部存活。",
+        "expected": "supported",
+        "anchor": "Volunteers counted pots with all three plants still alive. In the class group, 18 of 24 pots met that standard. In the card group, 27 of 36 did.",
+        "why": "上课组18/24和图卡组27/36均为75%。"
+      },
+      {
+        "claim": "The coordinator randomly assigned participants to the two learning formats.",
+        "expected": "contradicted",
+        "anchor": "Each participant chose either a Saturday class or a set of illustrated cards before planting.",
+        "why": "原文明确每位参与者自行选择学习方式，与协调员随机分组相冲突。"
+      }
+    ]
+  },
+  {
+    "id": "heldout_04",
+    "text": "白帆面包房用同一款面包做了两轮包装测试。第一轮比较纸袋和布袋，每种袋子各装12个面包，每袋一个。放置八小时后，纸袋组每个面包平均减重6克，布袋组平均减重9克。第二轮换了一批面包，只比较两种厚度的纸袋。放置十二小时后，薄纸袋组的总重量比初始值下降6%，厚纸袋组下降4%。两轮都在店里同一间备餐室进行，称重时先取出面包，再把空袋放到一旁。",
+    "cases": [
+      {
+        "claim": "第一轮每种袋子各装了12个面包，第二轮共用了30个面包。",
+        "expected": "partially_supported",
+        "anchor": "第一轮比较纸袋和布袋，每种袋子各装12个面包，每袋一个",
+        "why": "第一轮每组数量明确，第二轮只说明更换了一批面包，数量未知。"
+      },
+      {
+        "claim": "In the second test, the percentage loss in total bread weight after 12 hours was 2 percentage points higher in the thin paper bag group than in the thick paper bag group.",
+        "expected": "supported",
+        "anchor": "放置十二小时后，薄纸袋组的总重量比初始值下降6%，厚纸袋组下降4%",
+        "why": "两组减重比例相差6%减4%，即2个百分点。"
+      },
+      {
+        "claim": "第一轮放置八小时后，布袋组每个面包平均比纸袋组少减重3克。",
+        "expected": "contradicted",
+        "anchor": "放置八小时后，纸袋组每个面包平均减重6克，布袋组平均减重9克",
+        "why": "布袋组平均多减重3克，论断将差值方向颠倒。"
+      },
+      {
+        "claim": "In the second test, the bread in the thin paper bag group lost a total of 36 grams after 12 hours.",
+        "expected": "insufficient_evidence",
+        "anchor": "放置十二小时后，薄纸袋组的总重量比初始值下降6%",
+        "why": "只给出减重比例，缺少该组初始总重量，无法换算具体克数。"
+      }
+    ]
+  },
+  {
+    "id": "heldout_05",
+    "text": "Harbor Pottery Studio planned to open its new kiln room on September 2. A delivery delay moved the opening to September 9, when members first used the room. Guests were admitted for the first time on September 16. The studio counts each entry as a visit, even if someone returns on the same day. From September 9 through September 15, the register shows 84 visits by 56 distinct members. From September 16 through September 22, there were 105 visits in total, including 21 guest visits. During that second week, the desk also tracked how guests heard about the studio. The figures appeared in the October newsletter.",
+    "cases": [
+      {
+        "claim": "From September 16 through September 22, guests accounted for one fifth of all visits to the kiln room.",
+        "expected": "supported",
+        "anchor": "From September 16 through September 22, there were 105 visits in total, including 21 guest visits.",
+        "why": "访客人次占全部入场人次的21/105，即五分之一。"
+      },
+      {
+        "claim": "9月9日至15日共有56名不同会员使用窑炉房，其中18人也在9月16日至22日使用过。",
+        "expected": "partially_supported",
+        "anchor": "From September 9 through September 15, the register shows 84 visits by 56 distinct members.",
+        "why": "第一周的不同会员人数明确，两周之间的会员重合人数未知。"
+      },
+      {
+        "claim": "Exactly 21 distinct guests visited the kiln room from September 16 through September 22.",
+        "expected": "insufficient_evidence",
+        "anchor": "The studio counts each entry as a visit, even if someone returns on the same day.",
+        "why": "21是访客入场人次，重复入场会重复计数，无法确定不同访客人数。"
+      },
+      {
+        "claim": "工作室的新窑炉房于9月2日首次向会员开放使用。",
+        "expected": "contradicted",
+        "anchor": "A delivery delay moved the opening to September 9, when members first used the room.",
+        "why": "9月2日是计划日期，会员实际首次使用在9月9日。"
+      }
+    ]
+  },
+  {
+    "id": "heldout_06",
+    "text": "松坡缝纫社有甲、乙两间工作室，周日上午同时举办旧衣改造课。每人只能参加一间工作室的课程，每人带来一件旧衣。甲室的30名学员中有18人带来衬衫，乙室的20名学员中有8人带来衬衫。下课时，甲室有24人完成了改造，乙室有16人完成了改造。两间工作室的成品都送到门厅展示，每件成品附有一张材料卡。下午，参观者用贴纸选出了五件最喜欢的作品，得票最高的是一只蓝色布包。",
+    "cases": [
+      {
+        "claim": "The proportion of participants who completed their alterations was higher in Room A than in Room B.",
+        "expected": "contradicted",
+        "anchor": "甲室的30名学员中有18人带来衬衫，乙室的20名学员中有8人带来衬衫。下课时，甲室有24人完成了改造，乙室有16人完成了改造",
+        "why": "甲室24/30和乙室16/20均为80%，完成比例相同。"
+      },
+      {
+        "claim": "甲室至少有12名带来衬衫的学员在下课时完成了改造。",
+        "expected": "supported",
+        "anchor": "甲室的30名学员中有18人带来衬衫，乙室的20名学员中有8人带来衬衫。下课时，甲室有24人完成了改造",
+        "why": "甲室只有6人未完成，即使这6人都带来衬衫，仍有至少18减6等于12名带衬衫的学员完成改造。"
+      },
+      {
+        "claim": "The entry with the most votes was a blue cloth bag, and the runner-up was an apron.",
+        "expected": "partially_supported",
+        "anchor": "参观者用贴纸选出了五件最喜欢的作品，得票最高的是一只蓝色布包",
+        "why": "得票最高的作品明确，第二名的作品种类未知。"
+      },
+      {
+        "claim": "乙室带来衬衫的8名学员中，恰有6人完成了改造。",
+        "expected": "insufficient_evidence",
+        "anchor": "乙室的20名学员中有8人带来衬衫。下课时，甲室有24人完成了改造，乙室有16人完成了改造",
+        "why": "乙室有4人未完成，带衬衫且完成的人数可能为4至8人，无法确定恰为6人。"
+      }
+    ]
+  }
+]

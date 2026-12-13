@@ -136,7 +136,11 @@ export function continuationBoundaries(claim: string, explanation = "") {
     previous = end;
     if (!left || conditionalClause.test(left)) continue;
     const right = prose.slice(end).replace(/^and\s+/iu, "").split(/[，,；;。]|\.(?=\s|$)/u)[0];
-    if (/[\d零〇一二三四五六七八九十百千万]/u.test(left) && refersToValue.test(right)) boundaries.push({start, end, kind: "reported_value" as const});
+    // A measured total followed by “of whom N …” is separable. A population
+    // that only scopes one outcome was filtered above.
+    const partOfCount = /(?:\d+\s*(?:名|人|位|个|份|组|次|户)|\b\d+\s+[a-z])/iu.test(left) &&
+      /^(?:其中(?:有|的)?\s*\d+(?:名|人|位|个|份|组|次|户)|(?:of whom|of which|including)\s+\d+\b)/iu.test(right);
+    if (partOfCount || (/[\d零〇一二三四五六七八九十百千万]/u.test(left) && refersToValue.test(right))) boundaries.push({start, end, kind: "reported_value" as const});
     else if (additionalAction.test(right) || (acknowledgesPart && researchAction.test(right))) boundaries.push({start, end, kind: "additional_action" as const});
   }
   return boundaries;
@@ -164,6 +168,9 @@ const SYMMETRIC_OR_JOINT_BOTH = /\b(?:between|among|comparing|compare|compared|c
 export function coordinatedItemBoundaries(claim: string) {
   const prose = claim.replace(/“[^”]*”|「[^」]*」|‘[^’]*’|"[^"]*"/gu, m => " ".repeat(m.length));
   const boundaries: { start: number; end: number }[] = [];
+  // A single threshold for a joint population must not be split into two
+  // weaker claims about the marginal populations.
+  if (/(?:至少|至多|最多|最少|恰好|正好|超过|少于)(?:有)?\d+[名人位个户][^。；]{0,30}既|\b(?:at least|at most|more than|fewer than|exactly)\s+\d+[^.;]{0,60}\bboth\b/iu.test(prose)) return boundaries;
   for (const m of prose.matchAll(/\bboth\s+([^,.;!?]{2,80}?)\s+and\s+([^,.;!?]{2,80})/giu)) {
     const prefix = prose.slice(0, m.index).split(/[,.;!?]/u).at(-1) ?? "";
     if (conditionalClause.test(prefix) || SYMMETRIC_OR_JOINT_BOTH.test(prefix) || SYMMETRIC_OR_JOINT_BOTH.test(m[0])) continue;
@@ -180,9 +187,28 @@ export function coordinatedItemBoundaries(claim: string) {
   return boundaries;
 }
 
+/** Independently stated findings can also be two full sentences. Only use a
+ * separator to request review. Decimal points and abbreviations do not qualify. */
+export function sentenceBoundaries(claim: string) {
+  const prose = claim.replace(/“[^”]*”|「[^」]*」|‘[^’]*’|"[^"]*"/gu, m => " ".repeat(m.length));
+  const ends = [...prose.matchAll(/。[\t ]*|\.\s+(?=[A-Z\u3400-\u9fff])/gu)];
+  const boundaries: { start: number; end: number }[] = [];
+  const predicate = /(?:包括|涉及|达到|来自|参加|参与|使用|采用|规定|显示|报告|发现|选择|提升|降低|上升|下降|提高|超过|观察|获得|完成|纳入|属于|[有为是了])|\b(?:is|are|was|were|had|has|have|did|found|showed|took|earned|saw|made|included|involved|came|grew|fell|could|would|[a-z]{3,}ed)\b/iu;
+  for (const [i, sep] of ends.entries()) {
+    const start = sep.index, end = start + sep[0].length;
+    const prev = ends[i - 1];
+    const left = prose.slice(prev ? prev.index + prev[0].length : 0, start).trim();
+    const right = prose.slice(end, ends[i + 1]?.index).trim();
+    if (left.length < 7 || right.length < 7 || /\b(?:Dr|Mr|Mrs|Ms|Prof|Fig|e\.g|i\.e|al|vs|No|[A-Z])$/iu.test(left)) continue;
+    if (predicate.test(left) && predicate.test(right)) boundaries.push({ start, end });
+  }
+  return boundaries;
+}
+
 export function missingPartReview(claim: string, initial: Judgment): MissingPartReview | undefined {
   if (initial.verdict !== "insufficient_evidence" || !initial.citations.length) return;
-  const boundaries = [...researchActionBoundaries(claim), ...continuationBoundaries(claim, initial.explanation), ...coordinatedItemBoundaries(claim)];
+  const boundaries = [...researchActionBoundaries(claim), ...continuationBoundaries(claim, initial.explanation),
+    ...coordinatedItemBoundaries(claim), ...sentenceBoundaries(claim)];
   return boundaries.length ? {initial, boundaries} : undefined;
 }
 

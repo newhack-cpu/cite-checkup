@@ -1,7 +1,7 @@
 // Browser-safe 端云协同隐私预筛模块：在用户本地浏览器内完成隐形字符清洗、文档切块与双路粗排（BM25 + 子词 TF-IDF 余弦向量 + RRF 融合），
 // 选取最多 6 个窗口并合并重叠区间。短文可能全部入选，实际请求正文由 selectedText 给出。
 import { applyHiddenText } from "../documents/hidden";
-import { chunkEvidence, MAX_RETRIEVED_CHUNKS, normalizeEvidence, rankEvidence, termWeights } from "./retrieval";
+import { chunkEvidence, localResearchTerms, MAX_RETRIEVED_CHUNKS, measurementCandidates, normalizeEvidence, rankEvidence, termWeights } from "./retrieval";
 import type { EvidenceChunk } from "./types";
 
 export interface ClientPrefilterResult {
@@ -19,6 +19,8 @@ export interface ClientPrefilterResult {
   scrubbedInstructionCount: number;
   /** 长文档本地词面与子词向量均零命中，被迫退回文首前 6 段时为 true */
   zeroMatchFallback?: boolean;
+  /** 同一浏览器内补查跨语言术语或计量单位，仍然只交付原文片段。 */
+  localTranslation?: boolean;
   /** 本机预筛过程中产生的提示（如零宽字符清理、零命中回退文首提示） */
   warnings: string[];
   ms: number;
@@ -181,7 +183,7 @@ function trimRangeEdges(text: string, range: SelectedRange, amount: number): boo
  * 2. 本地分块并用 BM25 + 子词向量余弦相似度双路 RRF 召回 Top-6；
  * 3. 返回精简后的片段与“留在本地比例”统计，其余正文不上传云端。
  */
-export function runClientPrivacyPrefilter(claim: string, fullText: string): ClientPrefilterResult {
+export function runClientPrivacyPrefilter(claim: string, fullText: string, useLexicon = true): ClientPrefilterResult {
   const started = Date.now();
   const zeroWidthCount = fullText.match(ZERO_WIDTH_RE)?.length ?? 0;
   const scrubbed = applyHiddenText(fullText);
@@ -192,6 +194,8 @@ export function runClientPrivacyPrefilter(claim: string, fullText: string): Clie
 
   let picked: EvidenceChunk[];
   let zeroMatchFallback = false;
+  let localTranslation = false;
+  let translated: string[] = [];
   const rankOf = new Map<string, number>();
   if (allChunks.length <= MAX_RETRIEVED_CHUNKS) {
     picked = allChunks;
@@ -199,7 +203,37 @@ export function runClientPrivacyPrefilter(claim: string, fullText: string): Clie
   } else {
     const bm25 = rankEvidence(termWeights(claim), allChunks, 12);
     const vec = rankBySubwordCosine(claim, allChunks, 12);
-    const fused = rrfFuse([bm25, vec]).slice(0, MAX_RETRIEVED_CHUNKS);
+    const lists = [bm25, vec];
+    const han = (normalized.match(/\p{Script=Han}/gu) ?? []).length;
+    const crossLanguage = /\p{Script=Han}/u.test(claim) ? han < totalChars * 0.1 : han > totalChars * 0.3;
+    if (useLexicon && crossLanguage) {
+      translated = localResearchTerms(claim, true);
+      const units = measurementCandidates(claim, allChunks, 12);
+      if (!bm25.length && !vec.length && !units.length && translated.length) {
+        // One broad translated word such as "trial" is weak evidence in an
+        // otherwise unrelated paper. Require two different concepts in the
+        // original text before suppressing the zero-match fallback warning.
+        const body = normalized.toLowerCase();
+        const words = new Set(body.match(/[a-z]+(?:-[a-z]+)*/g));
+        const distinct = new Set<string>();
+        for (const group of translated) {
+          const match = group.split(" ").find(term => !distinct.has(term) &&
+            (/\p{Script=Han}/u.test(term) ? body.includes(term) : words.has(term)));
+          if (match) distinct.add(match);
+        }
+        if (distinct.size < 2) translated = [];
+      }
+      const matches = translated.length ? rankEvidence(termWeights(translated.join("\n")), allChunks, 12) : [];
+      if (units.length || matches.length) {
+        // Treat the two related lexical passes as one source of votes. This
+        // prevents a bare shared number from drowning out translated concepts.
+        const original = rrfFuse(lists);
+        lists.splice(0, lists.length, original, matches, units);
+        localTranslation = true;
+        warnings.push("预筛使用本机中英研究术语或计量单位补查，仍可能遗漏其他表达。请预览选中段落。");
+      }
+    }
+    const fused = rrfFuse(lists).slice(0, MAX_RETRIEVED_CHUNKS);
     if (fused.length > 0) {
       picked = fused;
     } else {
@@ -212,7 +246,7 @@ export function runClientPrivacyPrefilter(claim: string, fullText: string): Clie
     picked = [...picked].sort((a, b) => a.start - b.start);
   }
 
-  const queryTerms = [...termWeights(claim).keys()];
+  const queryTerms = [...termWeights([claim, ...translated].join("\n")).keys()];
   const ranges: SelectedRange[] = [];
   for (const chunk of picked) {
     const rank = rankOf.get(chunk.id) ?? MAX_RETRIEVED_CHUNKS;
@@ -266,6 +300,7 @@ export function runClientPrivacyPrefilter(claim: string, fullText: string): Clie
     scrubbedHiddenCount: (scrubbed.hidden?.total ?? 0) + zeroWidthCount,
     scrubbedInstructionCount: scrubbed.hidden?.instructions ?? 0,
     zeroMatchFallback,
+    localTranslation,
     warnings,
     ms: Math.max(1, Date.now() - started),
   };

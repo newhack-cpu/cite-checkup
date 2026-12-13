@@ -1,5 +1,6 @@
 // 浏览器端本地历史持久化（localStorage）：仅保存在用户本机浏览器，不上传任何服务器。
 // 用于解决刷新页面丢失体检与论断结果的问题；对 SSR、隐私模式与存储配额超限均做安全降级。
+import { countNote } from "./claims/count-proof";
 import { validReviewedParts } from "./claims/parts";
 import type { ClaimCitation, ClaimInput, ClaimResult, ClaimSource, EvidenceChunk } from "./claims/types";
 import { VERDICTS, type AgentTrace, type Author, type CheckStep, type FieldCheck, type ParsedRef, type RefResult, type Verdict, type WorkRecord } from "./verify/types";
@@ -265,7 +266,7 @@ function isValidClaimInput(value: unknown): value is ClaimInput {
   return true;
 }
 
-function isValidClaimResultShape(value: unknown): value is ClaimResult {
+export function isValidClaimResultShape(value: unknown): value is ClaimResult {
   if (!isRecord(value)) return false;
   if (typeof value.claim !== "string") return false;
   if (value.status !== "complete" && value.status !== "incomplete") return false;
@@ -276,6 +277,7 @@ function isValidClaimResultShape(value: unknown): value is ClaimResult {
     return false;
   }
   if (!Array.isArray(value.citations) || !value.citations.every(isValidClaimCitation)) return false;
+  if (value.overlap !== undefined && !countNote(value as unknown as ClaimResult)) return false;
   if (!validReviewedParts(value as unknown as ClaimResult)) return false;
   if (!Array.isArray(value.chunks) || !value.chunks.every(isValidEvidenceChunk)) return false;
   if (!isStringArray(value.warnings)) return false;

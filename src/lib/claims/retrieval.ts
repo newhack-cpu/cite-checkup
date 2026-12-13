@@ -67,6 +67,110 @@ export function retrieveEvidence(claim: string, chunks: EvidenceChunk[]): Eviden
   return rankEvidence(termWeights(claim), chunks, MAX_RETRIEVED_CHUNKS);
 }
 
+// Local fallback for a translated claim when query expansion fails. A bare
+// numeral is a weak match across languages. Require an actual measurement, not
+// an acronym, and allow a different magnitude so conflicting reports survive.
+const measurementUnits = [
+  /\d\s*(?:毫秒|ms\b|msec\b|milliseconds?\b)/iu,
+  /\d\s*(?:秒钟?|sec(?:ond)?s?\b|s\b)/iu,
+  /\d\s*(?:分钟|min(?:ute)?s?\b)/iu,
+  /\d\s*(?:小时|hours?\b|hrs?\b)/iu,
+  /\d\s*(?:天|days?\b)/iu,
+  /\d\s*(?:周|星期|weeks?\b)/iu,
+  /\d\s*(?:个月|months?\b)/iu,
+  /\d\s*(?:千米|公里|km\b|kilomet(?:re|er)s?\b)/iu,
+  /\d\s*(?:厘米|cm\b|centimet(?:re|er)s?\b)/iu,
+  /\d\s*(?:毫米|mm\b|millimet(?:re|er)s?\b)/iu,
+  /\d\s*(?:千克|公斤|kg\b|kilograms?\b)/iu,
+  /\d\s*(?:克|g\b|grams?\b)/iu,
+  /\d\s*(?:赫兹|Hz\b|hertz\b)/iu,
+  /\d\s*(?:摄氏度|°\s*C\b|degrees?\s+Celsius\b)/iu,
+  /\d\s*(?:个百分点|percentage points?\b)/iu,
+];
+
+export function measurementCandidates(claim: string, chunks: EvidenceChunk[], limit: number) {
+  const units = measurementUnits.filter(pattern => pattern.test(claim));
+  if (!units.length) return [];
+  return chunks.map(chunk => ({ ...chunk, score: units.filter(pattern => pattern.test(chunk.text)).length }))
+    .filter(chunk => chunk.score > 0).sort((a, b) => b.score - a.score || a.start - b.start).slice(0, limit);
+}
+
+// A deliberately small methods vocabulary for an interrupted translation.
+// Restrict triggers to two different concepts. The index still supplies the
+// ordering and the judge receives the original claim, never these search terms.
+const researchTerms = [
+  ["问卷", "questionnaire questionnaires survey surveys"],
+  ["参与者 参加者 受访者 受试者", "participants respondents subjects"],
+  ["志愿者 自愿", "voluntary voluntarily volunteers"],
+  ["完成 填完", "complete completed completing completion"],
+  ["必须 必填 要求 强制", "required mandatory compulsory"],
+  ["所有 全部 整份", "all entire whole"],
+  ["分配 分派 分组", "allocated allocation assigned assignment"],
+  ["随机", "random randomly randomized randomised randomization randomisation"],
+  ["抽样 样本", "sampling sample samples"],
+  ["招募 纳入 入组", "recruited recruitment included enrolled enrollment"],
+  ["对照组", "control controls"],
+  ["实验组 干预组", "intervention treatment"],
+  ["实验 试验", "experiment experiments trial trials"],
+  ["大学生 本科生", "undergraduates undergraduate college university students"],
+  ["线上 在线 远程", "online remotely remote"],
+  ["线下 现场 面对面", "in-person onsite face-to-face"],
+  ["评分 评阅", "grading graders graded scoring scores"],
+  ["平均 均值", "mean average"],
+  ["中位数", "median"],
+  ["基线", "baseline"],
+  ["随访 追踪", "follow-up followup"],
+  ["准确率 正确率", "accuracy"],
+  ["显著 显著性", "significant significantly significance"],
+  ["差异 差别", "difference differences"],
+  ["相关性 关联 相关", "associated association correlation correlated"],
+] as const;
+
+// In a local-only preview the browser cannot ask an external model to expand
+// a query. Include common academic-writing and evaluation vocabulary here.
+const academicTerms = [
+  ["引文 引用 参考文献 文献", "citations citation references reference bibliographic"],
+  ["作者 署名", "authors author authorship"],
+  ["期刊", "journal journals"],
+  ["文章 论文", "articles article papers paper"],
+  ["年份 年份错误", "year years date"],
+  ["出版 发表", "publication published"],
+  ["撤稿 撤回", "retraction retracted withdrawn"],
+  ["错误 有误 不正确", "error errors incorrect inaccurate"],
+  ["虚构 编造 捏造 伪造", "fabricated fabrication invented nonexistent fictitious"],
+  ["真实 存在 确认", "genuine real verified existing"],
+  ["生成 产生", "generated generate produced"],
+  ["模型", "models model"],
+  ["机器学习", "machine learning"],
+  ["深度学习", "deep learning"],
+  ["预测", "prediction predicted predictions"],
+  ["数据集", "dataset datasets"],
+  ["训练", "trained training"],
+  ["考试 测验", "examination examinations exams test tests"],
+  ["试题 题目 问题", "questions question items"],
+  ["解答 回答 答案", "responses answers response answer"],
+  ["解释 理由", "explanation explanations rationale reasoning"],
+  ["通过 合格", "pass passed passing"],
+  ["一致性 一致", "concordance agreement consistency concordant"],
+  ["置信度 信心", "confidence"],
+  ["评估 评价", "assessment evaluated evaluation"],
+  ["提高 改善 提升", "improved improvement increase increased"],
+  ["降低 下降 减少", "decreased decrease reduction reduced"],
+  ["比例 占比 百分比", "percentage proportion rate"],
+  ["年龄", "age years"],
+] as const;
+
+export function localResearchTerms(claim: string, academic = false): string[] {
+  const input = claim.normalize("NFKC").toLowerCase();
+  const words = new Set(input.match(/[a-z]+(?:-[a-z]+)*/g));
+  const chinese: string[] = [], english: string[] = [];
+  for (const [zh, en] of academic ? [...researchTerms, ...academicTerms] : researchTerms) {
+    if (zh.split(" ").some(t => input.includes(t))) english.push(en);
+    if (en.split(" ").some(t => words.has(t))) chinese.push(zh);
+  }
+  return [...(english.length >= 2 ? english : []), ...(chinese.length >= 2 ? chinese : [])];
+}
+
 /** 按加权查询词做 BM25，返回得分大于 0 的前 limit 段（同分按出现位置） */
 export function rankEvidence(weights: Map<string, number>, chunks: EvidenceChunk[], limit: number): EvidenceChunk[] {
   if (!chunks.length) return [];
